@@ -2261,8 +2261,10 @@ async function detach(tabId) {
 }
 
 async function debuggerSession(tabId) {
+  let fresh = false;
   try {
     await chrome.debugger.attach({ tabId }, DEBUGGER_VERSION);
+    fresh = true;
   } catch (error) {
     const message = String(error?.message ?? '');
     if (!/already attached/i.test(message)) {
@@ -2274,7 +2276,7 @@ async function debuggerSession(tabId) {
   // frameEpoch counts those drops: a collection that awaited across one must
   // not store what it saw.
   const cdp = {
-    tabId, sessions: new Set(['']), contexts: [], docFrames: new Map(), frameTree: null, frameEpoch: 0,
+    tabId, fresh, sessions: new Set(['']), contexts: [], docFrames: new Map(), frameTree: null, frameEpoch: 0,
   };
   const forgetFrames = () => {
     cdp.docFrames.clear();
@@ -2756,6 +2758,33 @@ async function sensitiveAreas(cdp, root, viewport) {
   return areas;
 }
 
+// A fresh attach shows Chrome's "started debugging this browser" bar, which
+// slides in a moment later and shrinks the viewport. A renderer paused in the
+// middle of that resize never paints the resized frame, and
+// Page.captureScreenshot waits for that frame forever. So before pausing, wait
+// for the size to change and then hold still. If no bar appears (already
+// attached, or the browser hides it), the wait ends after appearMs.
+async function settleViewport(cdp, { appearMs = 600, stableMs = 100, stepMs = 50, limitMs = 2000 } = {}) {
+  const size = async () => {
+    const view = (await cdp.send('Page.getLayoutMetrics').catch(() => null))?.cssLayoutViewport;
+    return view ? `${view.clientWidth}x${view.clientHeight}` : null;
+  };
+  let last = await size();
+  if (last === null) return;
+  const started = Date.now();
+  let changedAt = null;
+  while (Date.now() - started < limitMs) {
+    await sleep(stepMs);
+    const now = await size();
+    if (now !== last) {
+      last = now;
+      changedAt = Date.now();
+    } else if (changedAt === null ? Date.now() - started >= appearMs : Date.now() - changedAt >= stableMs) {
+      return;
+    }
+  }
+}
+
 function debuggerEventBarrier(tabId, method, timeoutMs) {
   let settled = false;
   let settle;
@@ -2795,10 +2824,14 @@ async function withPausedRenderer(tab, expectedDocumentId, { prepare = null, res
   try {
     // Attaching shows Chrome's debugging bar, which can shrink the viewport.
     // Measure and re-locate the target only after that resize.
+    if (cdp.fresh) await settleViewport(cdp);
     if (prepare) prepared = await prepare(cdp);
     barrier = debuggerEventBarrier(tab.id, 'Debugger.paused', 3000);
     await cdp.send('Debugger.enable').catch(() => {});
     await cdp.send('Debugger.pause');
+    // A pause request only lands when script runs, and an idle page runs
+    // none. This no-op gives it a statement to stop on; it finishes on resume.
+    cdp.send('Runtime.evaluate', { expression: 'void 0' }).catch(() => {});
     const paused = await barrier.done;
     if (!paused) throw new Error('The page could not be paused; screenshot not taken');
     // Recheck both authorities while script execution is held.
