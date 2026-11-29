@@ -1161,7 +1161,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await resetMock();
     await openFixture(context, '/article');
     let panel = await openPanel(context, extensionId);
-    const keyBefore = await panel.evaluate(() => chrome.storage.session.get('apiKey'));
+    const keyBefore = await panel.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(keyBefore.apiKey.value).toBe('test-key');
 
     const openAdvanced = async () => {
@@ -1178,7 +1178,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await panel.locator('#save-settings').click();
     await expect(panel.locator('#settings-status')).toContainText('Saved');
     expect((await panel.evaluate(() => chrome.storage.local.get('apiConfig'))).apiConfig.effort).toBe('high');
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
 
     await panel.close();
     panel = await openPanel(context, extensionId, { seed: false });
@@ -1192,7 +1192,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every((request) => request.path === '/v1/chat/completions')).toBe(true);
     expect(requests.every((request) => request.body.reasoning_effort === 'high')).toBe(true);
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
 
     await openAdvanced();
     await panel.locator('#protocol').selectOption('anthropic');
@@ -1201,7 +1201,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await expect(panel.locator('#settings-status')).toContainText('Saved');
     expect(await panel.evaluate(async () => (await chrome.storage.local.get('apiConfig')).apiConfig))
       .toMatchObject({ protocol: 'anthropic', effort: 'max' });
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
     count = (await mockRequests()).length;
     await sendText(panel, 'What does the second paragraph say?');
     await answerWhen(panel, 'page text', 0);
@@ -1217,7 +1217,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await panel.locator('#effort').selectOption('default');
     await panel.locator('#save-settings').click();
     await expect(panel.locator('#settings-status')).toContainText('Saved');
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
     count = (await mockRequests()).length;
     await sendText(panel, 'What is this page about?');
     await answerWhen(panel, 'page text', 0);
@@ -1616,7 +1616,7 @@ test('settings number keys save, expand, replay, and follow links', async () => 
     await panel.locator('#save-settings').focus();
     await panel.keyboard.press('Control+Shift+4');
     await expect(panel.locator('#settings-status')).toContainText('Saved');
-    const stored = await panel.evaluate(() => chrome.storage.session.get('apiKey'));
+    const stored = await panel.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(stored.apiKey.value).toBe('number-key');
 
     await expect(panel.locator('#settings')).toBeVisible();
@@ -1717,7 +1717,7 @@ test('Close panel uses native close, keeps settings, and reports a failure in pl
     await expect(panel.locator('#ask')).toBeHidden();
 
     const stored = await panel.evaluate(async () => ({
-      key: (await chrome.storage.session.get('apiKey')).apiKey,
+      key: (await chrome.storage.local.get('apiKey')).apiKey,
       mode: (await chrome.storage.local.get('outputMode')).outputMode,
     }));
     expect(stored.key?.value).toBe('test-key');
@@ -1823,7 +1823,7 @@ test('changing the API origin clears the old key', async () => {
     await expect.poll(async () => (await announcements(panel)).includes('old key was cleared')).toBe(true);
     await expect(panel.locator('#api-key')).toBeFocused();
     await expect(panel.locator('#api-key')).toHaveValue('');
-    const stored = await panel.evaluate(() => chrome.storage.session.get('apiKey'));
+    const stored = await panel.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(stored.apiKey).toBeUndefined();
     expect(await page.title()).toBe('Event schedule');
   } finally {

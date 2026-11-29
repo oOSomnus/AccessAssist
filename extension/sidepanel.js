@@ -3402,7 +3402,7 @@ async function saveSettings(event) {
     ...(chatgpt ? { lastChatgptConfig: next, ...(state.lastKeyConfig ? { lastKeyConfig: state.lastKeyConfig } : {}) } : { lastKeyConfig: next }),
   });
   if (originChanged) {
-    await chrome.storage.session.remove('apiKey');
+    await chrome.storage.local.remove('apiKey');
     state.apiKey = null;
     state.uploadConsent = null;
   } else if (previousFingerprint !== configFingerprint(next)) {
@@ -3410,7 +3410,7 @@ async function saveSettings(event) {
   }
   state.config = next;
   if (!originChanged && keyValue) {
-    await chrome.storage.session.set({ apiKey: keyBinding(keyValue, next) });
+    await chrome.storage.local.set({ apiKey: keyBinding(keyValue, next) });
     state.apiKey = keyValue;
     state.keyStale = false;
   }
@@ -3756,7 +3756,7 @@ async function closePanel() {
 }
 
 async function loadPreferences() {
-  const stored = await chrome.storage.local.get(['apiConfig', 'outputMode', 'screenReader', 'lastKeyConfig', 'lastChatgptConfig', 'chatgptAuth']);
+  const stored = await chrome.storage.local.get(['apiConfig', 'outputMode', 'screenReader', 'lastKeyConfig', 'lastChatgptConfig', 'chatgptAuth', 'apiKey']);
   if ('outputMode' in stored) await chrome.storage.local.remove('outputMode');
   state.config = stored.apiConfig ?? { ...DEFAULT_API_CONFIG };
   state.lastKeyConfig = usesChatgpt(stored.lastKeyConfig) ? null : stored.lastKeyConfig ?? null;
@@ -3764,10 +3764,20 @@ async function loadPreferences() {
   applyChatgptAuth(stored.chatgptAuth);
   state.screenReader = normalizeScreenReader(stored.screenReader);
   const session = await chrome.storage.session.get(['apiKey', 'allowNetwork']);
-  state.apiKey = keyForBinding(session.apiKey, keyConfigFor(state.config, state.lastKeyConfig));
-  if (session.apiKey?.value && !state.apiKey) {
-    state.keyStale = true;
+  // Keys used to last only for the browser session; one still held there
+  // moves to local storage, where it survives reloads and restarts.
+  let savedKey = stored.apiKey;
+  if (session.apiKey?.value) {
+    if (!savedKey?.value) {
+      savedKey = session.apiKey;
+      await chrome.storage.local.set({ apiKey: savedKey });
+    }
     await chrome.storage.session.remove('apiKey');
+  }
+  state.apiKey = keyForBinding(savedKey, keyConfigFor(state.config, state.lastKeyConfig));
+  if (savedKey?.value && !state.apiKey) {
+    state.keyStale = true;
+    await chrome.storage.local.remove('apiKey');
   }
   if (session.allowNetwork !== undefined) await chrome.storage.session.remove('allowNetwork');
 }

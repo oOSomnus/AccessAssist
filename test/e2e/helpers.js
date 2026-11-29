@@ -355,13 +355,13 @@ async function seedPanel(context, { protocol, baseUrl, apiKey = 'test-key' }) {
       apiConfig,
       introSeen: true,
     });
-    await chrome.storage.session.set({ apiKey: key });
+    await chrome.storage.local.set({ apiKey: key });
     const stored = await chrome.storage.local.get(['apiConfig']);
-    const session = await chrome.storage.session.get('apiKey');
+    const saved = await chrome.storage.local.get('apiKey');
     if (stored.apiConfig?.baseUrl !== apiConfig.baseUrl || stored.apiConfig?.protocol !== apiConfig.protocol) {
       throw new Error('Stored API configuration did not match the fixture');
     }
-    if (session.apiKey?.origin !== key.origin) throw new Error('Stored key binding did not match the fixture');
+    if (saved.apiKey?.origin !== key.origin) throw new Error('Stored key binding did not match the fixture');
   }, { apiConfig: config, key: binding });
 }
 

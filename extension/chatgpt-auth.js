@@ -421,7 +421,7 @@ export function createChatgptAuth({
           signedInAt: now(),
         },
       });
-      await session.set({ [KEYS.access]: tokens.access });
+      await local.set({ [KEYS.access]: tokens.access });
       await publish('done', 'Signed in.', { email });
       return true;
     });
@@ -435,6 +435,7 @@ export function createChatgptAuth({
   // Keeps the registration and hints so the next sign-in can reuse them, but
   // drops every token: the grant is gone.
   async function dropTokens({ forgetClient = false } = {}) {
+    await local.remove(KEYS.access);
     await session.remove(KEYS.access);
     if (forgetClient) {
       await local.remove(KEYS.auth);
@@ -477,7 +478,7 @@ export function createChatgptAuth({
         earliestRefreshAt: tokens.earliestRefreshAt,
       },
     });
-    await session.set({ [KEYS.access]: tokens.access });
+    await local.set({ [KEYS.access]: tokens.access });
     return tokens.access;
   }
 
@@ -488,10 +489,15 @@ export function createChatgptAuth({
   async function currentToken({ force }) {
     const auth = await read(local, KEYS.auth);
     if (!auth?.refreshToken || !auth.clientId) throw new ApiError('signed_out', 'Not signed in to ChatGPT');
-    const access = await read(session, KEYS.access);
+    // Kept beside the refresh token, so reloading the extension or restarting
+    // the browser reuses it instead of spending a refresh.
+    const access = await read(local, KEYS.access);
     const fresh = access?.token && access.expiresAt - now() > REFRESH_MARGIN_MS;
     if (fresh && !force) return access.token;
-    const renewed = await refresh(auth, { force });
+    // earliest_refresh_at only spaces out refreshes while a usable token is
+    // held; with none left, waiting would report a live sign-in as ended.
+    const usable = access?.token && access.expiresAt > now();
+    const renewed = await refresh(auth, { force: force || !usable });
     if (renewed) return renewed.token;
     // Too early to refresh: keep using a token that has not expired yet.
     if (access?.token && access.expiresAt > now()) return access.token;

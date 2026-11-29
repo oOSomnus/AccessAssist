@@ -10,7 +10,7 @@ Requires Chrome 142 or later. There is no build step and, to use the extension, 
 2. Open a web page and press `Control+Shift+Space` (physical Control on macOS too), use the toolbar button, or use the "Assistant" button on the page. This opens or focuses the panel without recording. Drag the Assistant button to move it, or focus it and press Shift+Arrow to nudge it. The position is remembered. After updating the extension, reload open pages to get the new button.
 3. Press `Control+Shift+Y` for one dictated command, or choose Listen. `Control+Shift+Period` closes the panel. Replay introduction has no default key: use the button in Settings or assign one at `chrome://extensions/shortcuts`.
 4. In Settings, choose a model service:
-   - **OpenCode Go API key**: paste an OpenCode Go API key and save. The "Get an API key" link opens the OpenCode console. The key lasts for this browser session, and changing the API origin clears it. Advanced API settings set the API format, address, model, Anthropic version, and reasoning effort. "Provider default" sends no effort parameter; supported levels depend on the model, and some models map levels to the same behavior.
+   - **OpenCode Go API key**: paste an OpenCode Go API key and save. The "Get an API key" link opens the OpenCode console. The key is saved in your browser profile, readable only by the extension, so it survives reloading the extension and restarting the browser. Changing the API origin clears it. Advanced API settings set the API format, address, model, Anthropic version, and reasoning effort. "Provider default" sends no effort parameter; supported levels depend on the model, and some models map levels to the same behavior.
    - **ChatGPT plan**: choose "Continue with ChatGPT" and sign in. Then choose a model and a reasoning effort and save. The model list shows the models your account can use. Requests use the usage included in your ChatGPT plan through OpenAI's Sign in with ChatGPT program, not an API key. The account stays signed in across browser restarts until you sign out or OpenAI ends the sign-in. A pasted OpenCode key is kept while ChatGPT is chosen, so you can switch back. See [Signing in with ChatGPT](#signing-in-with-chatgpt).
 
 The shortcuts use physical Control, not Command, so they avoid macOS Command+Shift screenshot shortcuts. Use both sides of the keyboard, the native buttons, or system sticky keys; no timed key sequence is required.
@@ -21,7 +21,7 @@ The sign-in tab belongs to OpenAI. AccessAssist never reads, captures, or operat
 
 When OpenAI redirects to `http://127.0.0.1:1455/auth/callback`, AccessAssist reads the one-time code from the navigation itself, exchanges it for tokens, returns you to your page, and closes the sign-in tab. Nothing needs to listen on that port.
 
-The long-lived sign-in is kept in the browser profile, readable only by the extension. The short-lived access token is kept only for this browser session. "Sign out of ChatGPT" deletes both and asks OpenAI to end the sign-in.
+The sign-in and its short-lived access token are kept in the browser profile, readable only by the extension, so reloading the extension or restarting the browser keeps you signed in. "Sign out of ChatGPT" deletes both and asks OpenAI to end the sign-in.
 
 ## Voice
 

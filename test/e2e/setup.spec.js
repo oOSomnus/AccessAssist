@@ -109,6 +109,31 @@ test('returning from setup prepares the original panel without listening', async
   }
 });
 
+test('a key saved by an older version for the browser session moves to lasting storage', async () => {
+  const { context, extensionId, worker } = await launch();
+  try {
+    await resetMock();
+    await openFixture(context, '/article');
+    // Seed a normal panel, then put its key back where older versions kept it.
+    const first = await openPanel(context, extensionId);
+    await first.close();
+    const binding = (await worker.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey;
+    expect(binding?.value).toBe('test-key');
+    await worker.evaluate(async (key) => {
+      await chrome.storage.local.remove('apiKey');
+      await chrome.storage.session.set({ apiKey: key });
+    }, binding);
+
+    const panel = await openPanel(context, extensionId, { seed: false });
+    await expect.poll(async () => (await worker.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey)
+      .toEqual(binding);
+    expect(await worker.evaluate(() => chrome.storage.session.get('apiKey'))).toEqual({});
+    await expect(panel.locator('#settings')).toBeHidden();
+  } finally {
+    await context.close();
+  }
+});
+
 test('a setup tab does not read or clear the stored key', async () => {
   const { context, extensionId, worker } = await launch({
     voice: { available: 'available', permission: 'granted', gum: 'grant' },
@@ -118,7 +143,7 @@ test('a setup tab does not read or clear the stored key', async () => {
     await openFixture(context, '/article');
     const panel = await openPanel(context, extensionId);
     await panel.close();
-    const before = await worker.evaluate(() => chrome.storage.session.get('apiKey'));
+    const before = await worker.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(before.apiKey?.value).toBe('test-key');
 
     const setup = await context.newPage();
@@ -127,7 +152,7 @@ test('a setup tab does not read or clear the stored key', async () => {
     await expect(setup.locator('#page-line')).toBeHidden();
     await expect(setup.locator('#composer')).toBeHidden();
     await setup.waitForTimeout(300);
-    const after = await worker.evaluate(() => chrome.storage.session.get('apiKey'));
+    const after = await worker.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(after.apiKey).toEqual(before.apiKey);
   } finally {
     await context.close();

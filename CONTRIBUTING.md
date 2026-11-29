@@ -30,7 +30,7 @@ By default the command loads `.env` and calls OpenCode Go with `deepseek-v4.1-fl
 The ChatGPT plan check also runs when `.env` sets `CHATGPT_ACCESS_TOKEN` and `CHATGPT_MODEL`; `CHATGPT_EFFORT` is optional. To get a token, sign in with ChatGPT in the extension, then run this in the service worker's DevTools console:
 
 ```js
-(await chrome.storage.session.get('chatgptAccess')).chatgptAccess.token
+(await chrome.storage.local.get('chatgptAccess')).chatgptAccess.token
 ```
 
 The access token expires in about an hour. Use `ONLY_PROTOCOL=chatgpt` to run just that check without an OpenCode key; `ONLY_PROTOCOL=openai` or `ONLY_PROTOCOL=anthropic` selects one Go endpoint.
