@@ -738,7 +738,7 @@
     if (element.tagName === 'IMG') {
       return clean(element.getAttribute('alt')) || '[image has no alt text]';
     }
-    if (element.tagName === 'CANVAS' || element.tagName === 'SVG') return '[image]';
+    if (element.tagName === 'CANVAS' || element.tagName === 'SVG' || backgroundImages.has(element)) return '[image]';
     if (element.tagName === 'SELECT') {
       return [...element.selectedOptions].map((option) => clean(option.textContent)).join(', ');
     }
@@ -766,7 +766,8 @@
 
   function isImage(element) {
     return element.tagName === 'IMG' || element.tagName === 'CANVAS'
-      || (element.tagName === 'SVG' && !element.closest(INTERACTIVE));
+      || (element.tagName === 'SVG' && !element.closest(INTERACTIVE))
+      || backgroundImages.has(element);
   }
 
   // The launcher records its real host in the isolated world; a page ID or
@@ -782,9 +783,42 @@
       && !element.matches(INTERACTIVE);
   }
 
-  function largeImage(element) {
+  // Big enough to show something: small icons, buttons drawn as images and
+  // text drawn as an image count; spacers, borders and one-pixel rules do not.
+  function meaningfulImage(element) {
     const rect = element.getBoundingClientRect();
-    return rect.width >= 40 && rect.height >= 40;
+    return rect.width >= 16 && rect.height >= 16 && rect.width * rect.height >= 300;
+  }
+
+  // Pictures drawn with CSS (a box whose background is a picture and that
+  // holds no text of its own) are images to a sighted user even though they
+  // are not <img>. Tiled backgrounds are patterns, not pictures. The scan
+  // refills this set; the style is read only for boxes large enough to qualify.
+  let backgroundImages = new WeakSet();
+  const MAX_BACKGROUND_IMAGES = 40;
+
+  function findBackgroundImages(scan) {
+    backgroundImages = new WeakSet();
+    let found = 0;
+    for (const element of scan.elements) {
+      if (found >= MAX_BACKGROUND_IMAGES) break;
+      if (element === document.body || element === document.documentElement || SKIP_TAGS.has(element.tagName)) continue;
+      if (element.tagName === 'IMG' || element.tagName === 'CANVAS' || element.tagName === 'SVG') continue;
+      const rect = element.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) continue;
+      let style;
+      try {
+        style = getComputedStyle(element);
+      } catch {
+        continue;
+      }
+      if (!/url\(/u.test(style.backgroundImage)) continue;
+      if (style.backgroundRepeat === 'repeat') continue;
+      if (clean(element.innerText)) continue;
+      if (!visible(element)) continue;
+      backgroundImages.add(element);
+      found += 1;
+    }
   }
 
   function collectItems(scan) {
@@ -817,14 +851,14 @@
           }
           continue;
         }
-        if (isImage(element) && largeImage(element)) {
+        if (isImage(element) && meaningfulImage(element)) {
           if (decorativeImage(element)) continue;
           items.push({
             nodeId: idFor(element),
             section: sectionOf(element),
             role: 'img',
             name: nameOf(element).slice(0, 200) || '[image]',
-            text: element.tagName === 'IMG' ? clean(element.getAttribute('alt')) : '[image]',
+            text: element.tagName === 'IMG' ? clean(element.getAttribute('alt')) || '[image has no alt text]' : '[image]',
           });
           continue;
         }
@@ -947,15 +981,18 @@
     const { elements, interactive } = scan;
     const closestInteractive = (element) => interactive.has(element) || scan.insideInteractive.has(element);
     for (const element of elements) {
-      if (!interactive.has(element) && !element.matches(IMAGES)) continue;
+      if (!interactive.has(element) && !element.matches(IMAGES) && !backgroundImages.has(element)) continue;
       if (SKIP_TAGS.has(element.tagName)) continue;
       if (element.tagName === 'INPUT' && (element.getAttribute('type') ?? '').toLowerCase() === 'hidden') continue;
       if (!visible(element)) continue;
       if (element.tagName === 'SVG' && closestInteractive(element)) continue;
-      if (isImage(element) && !interactive.has(element) && (!largeImage(element) || decorativeImage(element))) continue;
+      if (isImage(element) && !interactive.has(element) && (!meaningfulImage(element) || decorativeImage(element))) continue;
       const nodeId = idFor(element);
       const kind = isImage(element) ? 'image' : isNativeControl(element) ? 'native-control' : 'custom-control';
-      targets.push({ nodeId, ...describeTarget(element, { kind }) });
+      const drawn = backgroundImages.has(element)
+        ? { role: 'img', source: 'background', alt: { present: false, value: '' } }
+        : {};
+      targets.push({ nodeId, ...describeTarget(element, { kind, ...drawn }) });
       seen.add(nodeId);
     }
     let extraCount = 0;
@@ -1017,6 +1054,7 @@
 
   function observeOnce({ cursor, visual = false } = {}) {
     const scan = scanElements();
+    findBackgroundImages(scan);
     const allItems = collectItems(scan);
     const allTargets = collectTargets(scan);
     const start = Math.max(0, Number(cursor) || 0);

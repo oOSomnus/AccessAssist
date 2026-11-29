@@ -13,6 +13,7 @@ import {
   validateProposal,
 } from './policy.js';
 import { createExecutionQueue } from './execution.js';
+import { MAX_IMAGES, MAX_PAGE_TILES } from './protocol.js';
 import {
   CALLBACK_HOST,
   CALLBACK_PATH,
@@ -56,6 +57,8 @@ const SETTLE_MS = 150;
 const MAX_FIELD_VALUE = 65_536;
 const NEW_PAGE_WINDOW_MS = 500;
 const MAX_OPENED_TABS = 8;
+// Chrome cannot render one screenshot much taller than its texture limit.
+const MAX_CAPTURE_DEVICE_PX = 16_000;
 const OPENED_TAB_TIMEOUT_MS = 5_000;
 // Steps whose input can open a new tab through the page itself.
 const OPENABLE_STEPS = new Set(['click', 'press_key', 'navigate', 'drag']);
@@ -706,7 +709,8 @@ async function route(message) {
     }
     case 'RUN_PROPOSAL': return runProposal(await visiblePageTab(message.tabId), message);
     case 'UNDO_REQUEST': return requestUndo(await visiblePageTab(message.tabId));
-    case 'CAPTURE_TARGET': return captureTarget(await visiblePageTab(message.tabId), message);
+    case 'CAPTURE_TARGETS': return captureTargets(await visiblePageTab(message.tabId), message);
+    case 'CAPTURE_FULL_PAGE': return captureFullPage(await visiblePageTab(message.tabId), message);
     case 'ACTIVATE_TAB': return activateTab(message);
     case 'RESET_SESSION': return resetSession(message.tabId, { clearSnapshots: message.clearSnapshots === true });
     case 'GET_COMMANDS': return { commands: await chrome.commands.getAll() };
@@ -841,6 +845,7 @@ function modelTarget(entry, target) {
     submits: target.submits,
     link: target.link ? modelUrl(target.link) : null,
     alt: target.alt,
+    source: target.source,
     value: target.value,
     checked: target.checked,
     ariaChecked: target.ariaChecked,
@@ -2715,7 +2720,9 @@ const EMBEDDED_TAGS = new Set(['IFRAME', 'FRAME', 'OBJECT', 'EMBED']);
 // site the user was not asked about) and password fields, wherever they live,
 // shadow roots included. They are painted black rather than refusing the whole
 // screenshot. Fields that are not rendered have no box and show nothing.
-async function sensitiveAreas(cdp, root, viewport) {
+// viewport is the area the screenshot covers; offset moves the browser's
+// viewport-relative boxes into it (the scroll position for a full-page shot).
+async function sensitiveAreas(cdp, root, viewport, offset = { x: 0, y: 0 }) {
   const found = [];
   const stack = [root];
   let visited = 0;
@@ -2746,8 +2753,8 @@ async function sensitiveAreas(cdp, root, viewport) {
   for (const [index, { reason }] of found.entries()) {
     const quad = boxes[index]?.model?.border;
     if (!Array.isArray(quad) || quad.length < 8) continue;
-    const xs = [quad[0], quad[2], quad[4], quad[6]];
-    const ys = [quad[1], quad[3], quad[5], quad[7]];
+    const xs = [quad[0], quad[2], quad[4], quad[6]].map((value) => value + offset.x);
+    const ys = [quad[1], quad[3], quad[5], quad[7]].map((value) => value + offset.y);
     const left = Math.max(0, Math.floor(Math.min(...xs)) - 1);
     const top = Math.max(0, Math.floor(Math.min(...ys)) - 1);
     const right = Math.min(viewport.width, Math.ceil(Math.max(...xs)) + 1);
@@ -2805,7 +2812,10 @@ function debuggerEventBarrier(tabId, method, timeoutMs) {
   return { done, cancel: () => finish(false) };
 }
 
-async function withPausedRenderer(tab, expectedDocumentId, { prepare = null, restore = null, run }) {
+// keepAttached leaves the debugger on the tab for the caller's next capture,
+// so Chrome's debugging bar appears and resizes the page once per batch; the
+// caller detaches when the batch ends.
+async function withPausedRenderer(tab, expectedDocumentId, { prepare = null, restore = null, run, keepAttached = false }) {
   try {
     await captureCensus(tab, expectedDocumentId);
   } catch (error) {
@@ -2848,7 +2858,7 @@ async function withPausedRenderer(tab, expectedDocumentId, { prepare = null, res
     await cdp.send('Debugger.disable').catch(() => {});
     if (restore) await restore(cdp);
     cdp.close();
-    await detach(tab.id);
+    if (!keepAttached) await detach(tab.id);
   }
   if (failure) return { error: captureError(failure) };
   try {
@@ -3019,14 +3029,17 @@ async function cropPng(dataUrl, source, scale) {
   return { dataUrl: await blobToDataUrl(cropped), width, height };
 }
 
-async function captureTarget(tab, message) {
-  const found = registryTarget(tab.id, message.id);
+// One image, cropped from a masked viewport screenshot taken while the page is
+// paused. With keepAttached the debugger stays on for the next image.
+async function captureOne(tab, expectedDocumentId, id, { keepAttached = false } = {}) {
+  const found = registryTarget(tab.id, id);
   if (!found) return { error: 'Observe the image again first' };
-  if (!['img', 'canvas', 'svg'].includes(found.target.tag)) return { error: 'Target is not an image' };
+  if (found.target.kind !== 'image' && !['img', 'canvas', 'svg'].includes(found.target.tag)) return { error: 'Target is not an image' };
   if (found.entry.frameId !== 0) return { error: FRAME_IMAGE };
   const fresh = await chrome.tabs.get(tab.id).catch(() => null);
-  if (!fresh?.active) return { error: 'Switch back to the page to capture first' };
-  const capture = await withPausedRenderer(tab, message.expectedDocumentId, {
+  if (!fresh?.active) return { error: SWITCH_BACK };
+  const capture = await withPausedRenderer(tab, expectedDocumentId, {
+    keepAttached,
     prepare: async (cdp) => {
       await setLauncherHidden(cdp, true);
       const scrolled = await agentCall(tab.id, found.entry, {
@@ -3057,10 +3070,112 @@ async function captureTarget(tab, message) {
   if (capture.error) return capture;
   try {
     const cropped = await cropPng(capture.dataUrl, capture.rect, capture.scale);
-    return { ok: true, dataUrl: cropped.dataUrl, width: cropped.width, height: cropped.height };
+    return {
+      ok: true,
+      dataUrl: cropped.dataUrl,
+      width: cropped.width,
+      height: cropped.height,
+      name: found.target.name ?? '',
+      alt: found.target.alt?.present ? found.target.alt.value ?? '' : null,
+    };
   } catch {
     return { error: 'Could not crop the image' };
   }
+}
+
+const SWITCH_BACK = 'Switch back to the page to capture first';
+
+// Several images under one debugger attachment. Each image reports its own
+// outcome; a page that changed or left the screen ends the batch, and the
+// images not reached carry that reason.
+async function captureTargets(tab, message) {
+  const ids = Array.isArray(message.ids)
+    ? [...new Set(message.ids.filter((id) => typeof id === 'string' && id))].slice(0, MAX_IMAGES)
+    : [];
+  if (!ids.length) return { error: 'No image ids were given' };
+  const results = [];
+  try {
+    for (const [index, id] of ids.entries()) {
+      const outcome = await captureOne(tab, message.expectedDocumentId, id, { keepAttached: true });
+      results.push({ id, ...outcome });
+      if (outcome.error === STALE_PAGE || outcome.error === SWITCH_BACK || outcome.error === NOT_WEB_PAGE) {
+        for (const rest of ids.slice(index + 1)) results.push({ id: rest, error: outcome.error });
+        break;
+      }
+    }
+  } finally {
+    await detach(tab.id);
+  }
+  return { results };
+}
+
+// The whole scrollable page in one paused, masked capture, cut into
+// viewport-height tiles so each stays legible after the model service scales
+// it. The page is not scrolled: the browser renders beyond the viewport.
+async function captureFullPage(tab, message) {
+  const fresh = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!fresh?.active) return { error: SWITCH_BACK };
+  const capture = await withPausedRenderer(tab, message.expectedDocumentId, {
+    prepare: async (cdp) => {
+      await setLauncherHidden(cdp, true);
+      const viewport = await measureViewport(cdp);
+      const metrics = await cdp.send('Page.getLayoutMetrics').catch(() => null);
+      const content = metrics?.cssContentSize;
+      if (!content || !Number.isFinite(content.width) || !Number.isFinite(content.height)) {
+        throw new Error('Could not measure the page');
+      }
+      const dpr = await devicePixelRatio(cdp);
+      const tileHeight = Math.max(1, Math.floor(viewport.height));
+      // Content size leaves out the scrollbar and is never smaller than the
+      // page's client area.
+      const width = Math.max(1, Math.ceil(content.width));
+      const contentHeight = Math.max(1, Math.ceil(content.height));
+      const height = Math.min(contentHeight, tileHeight * MAX_PAGE_TILES, Math.floor(MAX_CAPTURE_DEVICE_PX / dpr));
+      return { viewport, width, height, contentHeight, tileHeight };
+    },
+    restore: (cdp) => setLauncherHidden(cdp, false),
+    run: async (cdp, plan, root) => {
+      const area = { width: plan.width, height: plan.height };
+      const masks = await sensitiveAreas(cdp, root, area, { x: plan.viewport.scrollX, y: plan.viewport.scrollY });
+      const captured = await viewportShot(cdp, area, { x: 0, y: 0 }, masks);
+      try {
+        const tiles = [];
+        for (let y = 0; y < plan.height; y += plan.tileHeight) {
+          const height = Math.min(plan.tileHeight, plan.height - y);
+          tiles.push({ y, height, width: plan.width, ...(await cropBitmap(captured.bitmap, { x: 0, y, width: plan.width, height }, captured.scale)) });
+        }
+        return {
+          ok: true,
+          tiles,
+          width: plan.width,
+          contentHeight: plan.contentHeight,
+          coveredHeight: plan.height,
+          truncated: plan.height < plan.contentHeight,
+          scroll: { x: plan.viewport.scrollX, y: plan.viewport.scrollY },
+          masks,
+        };
+      } finally {
+        captured.bitmap.close();
+      }
+    },
+  });
+  return capture;
+}
+
+async function devicePixelRatio(cdp) {
+  const result = await cdp.send('Runtime.evaluate', { expression: 'devicePixelRatio', returnByValue: true }).catch(() => null);
+  const value = result?.result?.value;
+  return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+async function cropBitmap(bitmap, source, scale) {
+  const x = Math.max(0, Math.floor(source.x * scale));
+  const y = Math.max(0, Math.floor(source.y * scale));
+  const width = Math.max(1, Math.min(bitmap.width - x, Math.ceil(source.width * scale)));
+  const height = Math.max(1, Math.min(bitmap.height - y, Math.ceil(source.height * scale)));
+  const canvas = new OffscreenCanvas(width, height);
+  canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+  return { dataUrl: await blobToDataUrl(await canvas.convertToBlob({ type: 'image/png' })) };
 }
 
 initialize();

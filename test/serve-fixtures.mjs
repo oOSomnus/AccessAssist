@@ -700,6 +700,37 @@ const IMAGE_SIMPLE = `<!doctype html>
 <img id="simple" src="/shape.svg" width="320" height="200">
 </main></body></html>`;
 
+// Pictures a sighted user sees that are not all large <img> elements: a photo
+// drawn as a CSS background, a short navigation image inside a script link,
+// text drawn as an image whose alt disagrees with it, next to a spacer, a
+// one-pixel rule and a tiled cell background that are not pictures.
+const IMAGES_MIXED = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Mixed images</title>
+<style>body { margin: 8px; } #photo { width: 300px; height: 200px; background: url(/shape.svg) center / contain no-repeat #ccc; } td.tiled { width: 300px; height: 60px; background: url(/shape.svg); }</style></head>
+<body><main>
+<h1>Mixed images</h1>
+<p><a href="javascript:void 0"><img id="nav" src="/shape.svg" width="88" height="27"></a></p>
+<h2>Heat wave linked to temperatures</h2>
+<div id="photo" title="image"><div></div></div>
+<p>Hotline: <img id="drawn" src="/shape.svg" alt="1234 56789" width="110" height="20"></p>
+<p><img id="spacer" src="/shape.svg" width="10" height="10"><img id="rule" src="/shape.svg" width="200" height="1"></p>
+<table><tr><td class="tiled"></td></tr></table>
+</main></body></html>`;
+
+// Taller than three screens, with a password field near the bottom: a
+// whole-page view must cover it, black it out, and leave the scroll alone.
+const TALL_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tall page</title>
+<style>body { margin: 0; background: #fff; } .band { height: 900px; } #b1 { background: #fde68a; } #b2 { background: #bfdbfe; } #b3 { background: #bbf7d0; }</style></head>
+<body><main>
+<h1>Tall page</h1>
+<div class="band" id="b1"></div>
+<div class="band" id="b2"></div>
+<div class="band" id="b3"></div>
+<label>Deep secret <input id="deep-secret" type="password" style="width: 300px; height: 60px"></label>
+<p>End of page.</p>
+</main></body></html>`;
+
 // No iframe: the only reason to refuse this page is a password field, even
 // when it is hidden or lives inside a shadow root.
 const PASSWORD = `<!doctype html>
@@ -820,6 +851,8 @@ const PAGES = new Map([
   ['/password', PASSWORD],
   ['/images', IMAGES],
   ['/image-simple', IMAGE_SIMPLE],
+  ['/tall-page', TALL_PAGE],
+  ['/images-mixed', IMAGES_MIXED],
   ['/shadow', SHADOW],
   ['/frame', FRAME],
   ['/frame-duplicate', FRAME_DUPLICATE],
@@ -888,6 +921,9 @@ function normalize(body) {
   let results = new Map();
   const userTexts = [];
   let image = null;
+  let images = 0;
+  let pageParts = 0;
+  let crops = 0;
   for (const message of body.messages ?? []) {
     if (message.role === 'user') {
       const parts = typeof message.content === 'string'
@@ -897,20 +933,33 @@ function normalize(body) {
       const instruction = parts.find((part) => part.type === 'text'
         && part.text
         && !part.text.startsWith('This is a screenshot of the image the user asked to read')
+        && !part.text.startsWith('These are screenshots of the')
+        && !part.text.startsWith('Screenshots of the whole page')
         && !part.text.startsWith('Screenshot of the visible page'));
       if (!hasToolResult && instruction) {
         calls = [];
         results = new Map();
+        images = 0;
+        pageParts = 0;
+        crops = 0;
         userTexts.push(instruction.text);
       }
+      const wholePage = parts.some((part) => part.type === 'text' && part.text?.startsWith('Screenshots of the whole page'));
       for (const part of parts) {
+        if (part.type === 'image' || part.type === 'image_url') {
+          if (wholePage) pageParts += 1;
+          else crops += 1;
+        }
         if (part.type === 'tool_result') {
           results.set(part.tool_use_id, {
             content: typeof part.content === 'string' ? part.content : JSON.stringify(part.content),
             isError: Boolean(part.is_error),
           });
         }
-        if (part.type === 'image' || part.type === 'image_url') image = part;
+        if (part.type === 'image' || part.type === 'image_url') {
+          image = part;
+          images += 1;
+        }
       }
     } else if (message.role === 'assistant') {
       for (const call of message.tool_calls ?? []) {
@@ -930,7 +979,7 @@ function normalize(body) {
     }
   }
   const lastInstruction = userTexts.at(-1) ?? '';
-  return { calls, results, userTexts, lastUser: lastInstruction, image };
+  return { calls, results, userTexts, lastUser: lastInstruction, image, images, pageParts, crops };
 }
 
 function lastCall(context, name) {
@@ -1156,13 +1205,42 @@ function imageScenario(context) {
     const target = (observation.targets ?? []).find((candidate) => candidate.tag === 'img'
       && candidate.alt && candidate.alt.present === false);
     if (!target) return { text: 'I could not find an image to read.' };
-    return toolReply(context, 'describe_image', { id: target.id });
+    return toolReply(context, 'describe_image', { ids: [target.id] });
   }
   const result = context.results.get(describe.id)?.content ?? '';
   if (context.image) return { text: 'The image shows a red circle to the left of a blue square, with the word EXIT below.' };
   if (/screen.?reader|guide/i.test(result)) return { text: 'Okay. I gave the screen-reader guide.' };
   if (/cancel|did not allow|not allowed/i.test(result)) return { text: 'Okay. I did not read the image.' };
   return { text: 'I did not receive an image.' };
+}
+
+// "Describe all the images": a model that looks at the whole page first, then
+// takes a closer look at every image target in one describe_image call, and
+// reports what it received.
+function allImagesScenario(context) {
+  const observation = observationOf(context);
+  if (!observation) return toolReply(context, 'observe_page', {});
+  const view = lastCall(context, 'view_page');
+  if (!view) return toolReply(context, 'view_page', {});
+  if (!context.pageParts) return { text: 'Okay. I did not look at the page.' };
+  const ids = (observation.targets ?? []).filter((candidate) => candidate.kind === 'image').map((candidate) => candidate.id);
+  if (!ids.length) return { text: 'I could not find any images.' };
+  const describe = lastCall(context, 'describe_image');
+  if (!describe) return toolReply(context, 'describe_image', { ids });
+  const result = context.results.get(describe.id)?.content ?? '';
+  if (context.crops) {
+    return { text: `Viewed ${context.pageParts} page parts and described ${context.crops} of ${describe.args?.ids?.length ?? 0} images.` };
+  }
+  if (/screen.?reader|guide/i.test(result)) return { text: 'Okay. I gave the screen-reader guide.' };
+  return { text: 'Okay. I did not read the images.' };
+}
+
+// "What does this page look like?": a model that chooses view_page.
+function pageLookScenario(context) {
+  const view = lastCall(context, 'view_page');
+  if (!view) return toolReply(context, 'view_page', {});
+  if (context.pageParts) return { text: `Viewed ${context.pageParts} page parts.` };
+  return { text: 'Okay. I did not look at the page.' };
 }
 
 // Refusal check: observes, and after a refusal tries once more, as a model
@@ -1237,7 +1315,7 @@ function altScenario(context) {
   if (!chosen) return { text: 'I could not find an image without a description.' };
   const describe = lastCall(context, 'describe_image');
   if (!describe) {
-    return toolReply(context, 'describe_image', { id: chosen.id });
+    return toolReply(context, 'describe_image', { ids: [chosen.id] });
   }
   if (!context.image) return { text: 'I could not see the image, so I did not add a description.' };
   return toolReply(context, 'propose_action', {
@@ -1944,6 +2022,8 @@ function decide(context) {
   if (/pointer grid|monday and wednesday at 2|click the day cells/i.test(text)) return pointerScenario(context);
   if (/press enter|keyboard control|toggle with the keyboard/i.test(text)) return keyScenario(context);
   if (/visual control|visual cancel|visual tall|click the canvas|screenshot of the canvas/i.test(text)) return visualScenario(context);
+  if (/all (the )?images/i.test(text)) return allImagesScenario(context);
+  if (/what does (this|the) page look like/i.test(text)) return pageLookScenario(context);
   if (/add .*description|description .*image|describe this image/i.test(text)) return altScenario(context);
   if (/same-origin button|cross-origin button|click .*button/i.test(text)) return frameScenario(context);
   if (/shadow/i.test(text)) return shadowScenario(context);
