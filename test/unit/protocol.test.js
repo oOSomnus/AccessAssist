@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MAX_IMAGES,
   PRESS_KEYS,
   STEP_TYPES,
   TOOLS,
@@ -23,7 +24,7 @@ test('point, key, and visual observation schemas stay constrained', () => {
 });
 
 test('every tool that may ask for page upload accepts ask_again', () => {
-  for (const name of ['observe_page', 'read_target', 'focus_target']) {
+  for (const name of ['observe_page', 'read_target', 'focus_target', 'view_page']) {
     const tool = TOOLS.find((entry) => entry.name === name);
     assert.equal(tool.parameters.properties.ask_again.type, 'boolean', name);
     assert.ok(!(tool.parameters.required ?? []).includes('ask_again'), name);
@@ -31,6 +32,22 @@ test('every tool that may ask for page upload accepts ask_again', () => {
   // describe_image's own "Read it" choice is the user asking again.
   const describe = TOOLS.find((entry) => entry.name === 'describe_image');
   assert.equal('ask_again' in describe.parameters.properties, false);
+});
+
+test('describe_image takes every image of a request in one call', () => {
+  const describe = TOOLS.find((entry) => entry.name === 'describe_image');
+  const { ids } = describe.parameters.properties;
+  assert.deepEqual(describe.parameters.required, ['ids']);
+  assert.equal(ids.type, 'array');
+  assert.equal(ids.items.type, 'string');
+  assert.equal(ids.minItems, 1);
+  assert.equal(ids.maxItems, MAX_IMAGES);
+  assert.match(describe.description, /most important first/u);
+  // view_page is a separate choice for the model, not an image option, and
+  // the place to start for the images of a whole page.
+  const view = TOOLS.find((entry) => entry.name === 'view_page');
+  assert.deepEqual(Object.keys(view.parameters.properties), ['ask_again']);
+  assert.match(view.description, /Start here when the user asks about the images on a page/u);
 });
 
 test('labels stay short and reject empty labels', () => {

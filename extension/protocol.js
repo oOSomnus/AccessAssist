@@ -6,6 +6,10 @@ export const MAX_LABEL_LATIN = 24;
 // One proposal may carry a whole task (for example every cell of a schedule
 // grid) so the user confirms it once, not once per batch.
 export const MAX_STEPS = 200;
+// One describe_image call covers a whole request about several images, so the
+// user is asked once; view_page covers at most this many screens of a page.
+export const MAX_IMAGES = 10;
+export const MAX_PAGE_TILES = 8;
 export const STEP_TYPES = Object.freeze([
   'set_value', 'set_checked', 'select_option', 'click', 'hover', 'drag', 'press_key', 'navigate', 'set_alt', 'blur',
 ]);
@@ -69,7 +73,7 @@ export const TOOLS = Object.freeze([
     description: 'Re-read the visible content, sections and target list of the current page. Targets are visible and on screen unless they say visible false or inViewport false; tag is given only when it differs from role; near holds the text of a label above or left of an unnamed control. Unnamed cells laid out in rows and columns are listed in grids instead of targets, with column and row labels, the id of every cell and each cell\'s style; omittedTargets counts targets left out to keep the result short, so scroll and observe again to reach them. A target\'s style names an entry in styles (its colors and class); targets with the same style look alike, which often means the same state. Set visual true only when page structure is not enough: the user must separately allow a screenshot, and the result explains CSS viewport coordinates for a single point action. Observe again after the page changes.',
     parameters: schema({
       cursor: { type: 'string', description: 'Cursor to continue reading' },
-      visual: { type: 'boolean', description: 'Request a masked viewport screenshot and visual-region target after separate consent' },
+      visual: { type: 'boolean', description: 'Request a masked screenshot of the visible screen and a visual-region target, for a point action or when structure is not enough to act; to look at the whole page use view_page' },
       ask_again: { type: 'boolean', description: 'Only when the user explicitly asked in their newest message to read or look at the page after declining earlier: ask them once more' },
     }),
   },
@@ -100,10 +104,20 @@ export const TOOLS = Object.freeze([
   },
   {
     name: 'describe_image',
-    description: 'Ask about an image. The extension first asks the user to choose AI reading ("Read it") or system screen reader guidance; it takes a screenshot only when the user chooses AI. Choosing "Read it" asks screenshot consent again even if the user declined screenshots earlier, so call this again only when the user asks about an image in a new message.',
+    description: 'Take a close look at specific images: each is captured as its own crop, so faces, details and small or drawn text stay legible. For a question about one named image, call this directly; for the images of a whole page, call view_page first and then this for the images that need a closer look. Put every image you need in one call, most important first (main content photos and images that carry information before logos, icons and decoration); past ' + MAX_IMAGES + ' images, call again in the same request and the user is not asked again. Unless view_page already ran with the user\'s permission in this request, the extension asks the user once to choose AI reading ("Read it") or system screen reader guidance and takes screenshots only for AI reading. Choosing "Read it" asks screenshot consent again even if the user declined screenshots earlier, so call this again only when the user asks about images in a new message.',
     parameters: schema({
-      id: { type: 'string' },
-    }, ['id']),
+      ids: {
+        type: 'array', minItems: 1, maxItems: MAX_IMAGES, items: { type: 'string' },
+        description: 'Image target ids, in page order',
+      },
+    }, ['ids']),
+  },
+  {
+    name: 'view_page',
+    description: 'Look at the whole page as the user would see it, top to bottom including what is below the visible screen: layout, colors, visual emphasis, images in their context, and content that exists only as pixels. Start here when the user asks about the images on a page or what the page or part of it looks like: the target list can miss pictures and alternative text can be wrong, while these screenshots show everything a sighted user sees. The page is captured in screen-height parts (at most ' + MAX_PAGE_TILES + '), embedded content and password fields are blacked out, and the user must allow screenshots. View only: its pixels give no coordinates for actions; for a point click or drag use observe_page with visual true.',
+    parameters: schema({
+      ask_again: { type: 'boolean', description: 'Only when the user explicitly asked in their newest message to look at the page after declining screenshots earlier: ask them once more' },
+    }),
   },
   {
     name: 'propose_action',

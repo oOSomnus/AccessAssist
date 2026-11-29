@@ -159,7 +159,7 @@ test('a completed sign-in exchanges the code and stores a remembered grant', asy
   assert.equal(flow.local.data[KEYS.auth].clientId, 'oaiapp_9');
   assert.equal(flow.local.data[KEYS.auth].refreshToken, 'rt-1');
   assert.equal(flow.local.data[KEYS.auth].email, 'person@example.test');
-  assert.deepEqual(flow.session.data[KEYS.access], { token: 'at-1', expiresAt: 1_000_000 + 3_600_000 });
+  assert.deepEqual(flow.local.data[KEYS.access], { token: 'at-1', expiresAt: 1_000_000 + 3_600_000 });
   assert.equal(flow.session.data[KEYS.outcome].status, 'done');
   assert.equal(flow.session.data[KEYS.pending], undefined);
   assert.deepEqual(await flow.auth.status(), { signedIn: true, email: 'person@example.test' });
@@ -189,7 +189,7 @@ test('a sign-in without plan scope, nonce match, or refresh token saves nothing'
     const result = await flow.auth.completeSignIn(`${redirectUri()}?code=c&state=${flow.state}&client_id=oaiapp_1`);
     assert.match(result.error, pattern);
     assert.equal(flow.local.data[KEYS.auth], undefined);
-    assert.equal(flow.session.data[KEYS.access], undefined);
+    assert.equal(flow.local.data[KEYS.access], undefined);
     assert.equal(flow.session.data[KEYS.outcome].status, 'failed');
   }
 });
@@ -240,8 +240,11 @@ test('an abandoned attempt times out but its open tab stays private until it clo
 });
 
 function signedIn({ fetchImpl, access = { token: 'at-old', expiresAt: 1_000_000 + 3_600_000 }, auth = {} }) {
-  const local = area({ [KEYS.auth]: { clientId: 'oaiapp_1', refreshToken: 'rt-old', email: 'p@example.test', ...auth } });
-  const session = area(access ? { [KEYS.access]: access } : {});
+  const local = area({
+    [KEYS.auth]: { clientId: 'oaiapp_1', refreshToken: 'rt-old', email: 'p@example.test', ...auth },
+    ...(access ? { [KEYS.access]: access } : {}),
+  });
+  const session = area({});
   return setup({ fetchImpl, local, session });
 }
 
@@ -271,7 +274,7 @@ test('a fresh token is reused and a near-expiry one refreshes once for concurren
   });
   // The rotated refresh token replaces the spent one.
   assert.equal(stale.local.data[KEYS.auth].refreshToken, 'rt-new');
-  assert.equal(stale.session.data[KEYS.access].token, 'at-new');
+  assert.equal(stale.local.data[KEYS.access].token, 'at-new');
 });
 
 test('force refreshes even a fresh token, but not before earliest_refresh_at unless forced', async () => {
@@ -284,6 +287,25 @@ test('force refreshes even a fresh token, but not before earliest_refresh_at unl
     fetchImpl: async () => { throw new Error('too early to refresh'); },
   });
   assert.equal(await early.auth.accessToken(), 'at-old');
+});
+
+test('after a reload, the saved access token is reused without a refresh', async () => {
+  // The access token lives beside the refresh token in local storage, so a
+  // reloaded worker with empty session storage still finds it.
+  const reloaded = signedIn({ fetchImpl: async () => { throw new Error('no refresh expected'); } });
+  assert.deepEqual(reloaded.session.data, {});
+  assert.equal(await reloaded.auth.accessToken(), 'at-old');
+});
+
+test('with no usable access token, earliest_refresh_at does not end a live sign-in', async () => {
+  const ctx = signedIn({
+    access: null,
+    auth: { earliestRefreshAt: 1_000_000 + 30_000 },
+    fetchImpl: async () => json({ access_token: 'at-renewed', refresh_token: 'rt-2', expires_in: 3600 }),
+  });
+  assert.equal(await ctx.auth.accessToken(), 'at-renewed');
+  assert.equal(ctx.local.data[KEYS.auth].refreshToken, 'rt-2');
+  assert.equal(ctx.local.data[KEYS.access].token, 'at-renewed');
 });
 
 test('a terminal refresh error signs out but keeps the registration for reuse', async () => {
@@ -316,7 +338,7 @@ test('sign-out forgets the account and revokes only at the issuer', async () => 
   });
   assert.deepEqual(await ctx.auth.signOut(), { revoked: true });
   assert.equal(ctx.local.data[KEYS.auth], undefined);
-  assert.equal(ctx.session.data[KEYS.access], undefined);
+  assert.equal(ctx.local.data[KEYS.access], undefined);
   const revoke = ctx.calls.find((call) => call.url.endsWith('/revoke'));
   assert.deepEqual(revoke.form, { token: 'rt-old', token_type_hint: 'refresh_token', client_id: 'oaiapp_1' });
 
@@ -366,7 +388,7 @@ test('a sign-out that finishes during the exchange wins over the sign-in', async
   const result = await completing;
   assert.match(result.error, /signed out/u);
   assert.equal(flow.local.data[KEYS.auth], undefined);
-  assert.equal(flow.session.data[KEYS.access], undefined);
+  assert.equal(flow.local.data[KEYS.access], undefined);
   assert.equal(flow.session.data[KEYS.outcome].status, 'failed');
   const revoke = flow.calls.find((call) => call.url.endsWith('/revoke'));
   assert.equal(revoke.form.token, 'rt-1');

@@ -91,7 +91,7 @@ test('ChatGPT plan: sign-in tab, model and effort choice, a plan-funded turn, an
     await routeOpenAI(context, responses);
     await openFixture(context, '/article');
     const panel = await openPanel(context, extensionId);
-    const keyBefore = (await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey;
+    const keyBefore = (await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey;
     await openSettings(panel);
 
     // Choosing the service swaps the controls; numbers follow what is shown.
@@ -146,7 +146,7 @@ test('ChatGPT plan: sign-in tab, model and effort choice, a plan-funded turn, an
     await signInTabUrl(worker);
     await worker.evaluate(async () => {
       await chrome.storage.session.remove('chatgptPending');
-      await chrome.storage.session.set({ chatgptAccess: { token: 'at-e2e', expiresAt: Date.now() + 3_600_000 } });
+      await chrome.storage.local.set({ chatgptAccess: { token: 'at-e2e', expiresAt: Date.now() + 3_600_000 } });
       await chrome.storage.local.set({ chatgptAuth: { clientId: 'oaiapp_e2e', refreshToken: 'rt-e2e', email: 'person@example.test' } });
     });
     await secondPage.close();
@@ -168,7 +168,7 @@ test('ChatGPT plan: sign-in tab, model and effort choice, a plan-funded turn, an
     expect((await panel.evaluate(() => chrome.storage.local.get('apiConfig'))).apiConfig)
       .toEqual({ protocol: 'chatgpt', baseUrl: 'https://api.openai.com/v1', model: 'gpt-b', effort: 'xhigh' });
     // The OpenCode key stays for when the person switches back.
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore);
 
     await sendText(panel, 'Say hello');
     await expect(panel.locator('#transcript')).toContainText('Plan answer from ChatGPT.', { timeout: 30_000 });
@@ -185,7 +185,7 @@ test('ChatGPT plan: sign-in tab, model and effort choice, a plan-funded turn, an
     await panel.locator('#save-settings').click();
     await expect(panel.locator('#settings-status')).toContainText('Saved');
     expect((await panel.evaluate(() => chrome.storage.local.get('apiConfig'))).apiConfig.protocol).toBe('openai');
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore);
 
     // Sign out forgets the account.
     await panel.locator('#service').selectOption('chatgpt');

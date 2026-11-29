@@ -809,6 +809,117 @@ test('regression: a framed page still allows AI image reading', async () => {
   }
 });
 
+// Requests whose body carries at least one image, and how many each carries.
+async function imageRequests() {
+  return (await mockRequests())
+    .map((request) => (JSON.stringify(request.body).match(/"type":"image_url"/gu) ?? []).length)
+    .filter((count) => count > 0);
+}
+
+test('describing all images looks at the page first, asks once, and sends every close-up together', async () => {
+  const { context, extensionId } = await launch();
+  try {
+    await resetMock();
+    const page = await openFixture(context, '/images');
+    const panel = await openPanel(context, extensionId);
+    await expect(panel.locator('#page-line')).toContainText('Image test');
+    await sendText(panel, 'Describe all the images on this page.');
+    await answerWhen(panel, 'Allow these sources', 1);
+    await page.bringToFront();
+    await answerWhen(panel, 'whole page', 0);
+    await expect(panel.locator('#transcript')).toContainText(/described \d+ of \d+ images/u, { timeout: 30_000 });
+    const [, parts, received, requested] = (await panel.locator('#transcript').textContent())
+      .match(/Viewed (\d+) page parts and described (\d+) of (\d+) images/u);
+    expect(Number(parts)).toBeGreaterThanOrEqual(1);
+    expect(Number(requested)).toBeGreaterThan(1);
+    expect(Number(received)).toBe(Number(requested));
+    // Page sources and screenshot consent only: allowing the whole-page view
+    // answers how images are read, so the closer look asks nothing more.
+    const said = await announcementEntries(panel);
+    expect(said.filter((text) => text.startsWith('Selected option'))).toEqual([
+      'Selected option 2: Current site only.',
+      'Selected option 1: Allow.',
+    ]);
+    expect(said.some((text) => text.startsWith('How should I describe'))).toBe(false);
+    // The page view, then the same history plus every close-up crop.
+    expect(await imageRequests()).toEqual([Number(parts), Number(parts) + Number(received)]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('pictures drawn with CSS and short images are listed and captured; spacers and patterns are not', async () => {
+  const { context, extensionId } = await launch();
+  try {
+    await resetMock();
+    const page = await openFixture(context, '/images-mixed');
+    const panel = await openPanel(context, extensionId);
+    await expect(panel.locator('#page-line')).toContainText('Mixed images');
+    await page.bringToFront();
+    const outcome = await panel.evaluate(async () => {
+      const send = (message) => chrome.runtime.sendMessage(message);
+      const [tab] = await chrome.tabs.query({ url: 'http://127.0.0.1:4173/images-mixed' });
+      const info = await send({ type: 'GET_TAB_INFO', windowId: tab.windowId });
+      const seen = await send({ type: 'OBSERVE_PAGE', tabId: tab.id, expectedDocumentId: info.documentId, allowedFrameOrigins: [], cursor: '' });
+      const images = seen.targets.filter((target) => target.kind === 'image');
+      const shots = await send({
+        type: 'CAPTURE_TARGETS', tabId: tab.id, expectedDocumentId: info.documentId, ids: images.map((target) => target.id), allowedFrameOrigins: [],
+      });
+      return {
+        images: images.map((target) => ({
+          tag: target.tag ?? 'img', source: target.source ?? null, width: Math.round(target.rect.width), height: Math.round(target.rect.height), alt: target.alt,
+        })),
+        shots: shots.results.map((result) => (result.ok ? `${result.width}x${result.height}` : result.error)),
+      };
+    });
+    expect(outcome.images).toEqual([
+      { tag: 'img', source: null, width: 88, height: 27, alt: { present: false, value: '' } },
+      { tag: 'div', source: 'background', width: 300, height: 200, alt: { present: false, value: '' } },
+      { tag: 'img', source: null, width: 110, height: 20, alt: { present: true, value: '1234 56789' } },
+    ]);
+    expect(outcome.shots).toEqual(['88x27', '300x200', '110x20']);
+  } finally {
+    await context.close();
+  }
+});
+
+test('viewing the whole page sends every screen, masks a deep password field, and keeps the scroll', async () => {
+  const { context, extensionId } = await launch();
+  try {
+    await resetMock();
+    const page = await openFixture(context, '/tall-page');
+    const panel = await openPanel(context, extensionId);
+    await expect(panel.locator('#page-line')).toContainText('Tall page');
+    await page.bringToFront();
+    await page.evaluate(() => scrollTo(0, 400));
+    // Measured before the capture: a screenshot through chrome.debugger drops
+    // Playwright's emulated viewport size (a test-only effect; real windows
+    // have none), so innerHeight differs afterwards.
+    const screen = await page.evaluate(() => innerHeight);
+    const pageHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+    await sendText(panel, 'What does this page look like?');
+    await answerWhen(panel, 'whole page', 0);
+    await expect(panel.locator('#transcript')).toContainText(/Viewed \d+ page parts/u, { timeout: 30_000 });
+    const [, parts] = (await panel.locator('#transcript').textContent()).match(/Viewed (\d+) page parts/u);
+    expect(Number(parts)).toBe(Math.ceil(pageHeight / screen));
+    expect(await imageRequests()).toEqual([Number(parts)]);
+    expect(await page.evaluate(() => scrollY)).toBe(400);
+
+    // The tile holding the password field shows it black; the page around it is not.
+    const body = JSON.stringify((await mockRequests()).at(-1).body);
+    const urls = [...body.matchAll(/"url":"(data:image\/png;base64,[^"]+)"/gu)].map((match) => match[1]);
+    const ranges = [...body.matchAll(/part \d+ covers page pixels (\d+) to (\d+)/gu)].map((match) => [Number(match[1]), Number(match[2])]);
+    const box = await page.locator('#deep-secret').boundingBox();
+    const centerY = box.y + (await page.evaluate(() => scrollY)) + box.height / 2;
+    const index = ranges.findIndex(([top, bottom]) => centerY >= top && centerY < bottom);
+    expect(index).toBeGreaterThanOrEqual(0);
+    expect(await pixelAt(page, urls[index], box.x + box.width / 2, centerY - ranges[index][0])).toEqual([0, 0, 0]);
+    expect(await pixelAt(page, urls[0], 5, 300)).not.toEqual([0, 0, 0]);
+  } finally {
+    await context.close();
+  }
+});
+
 test('same-origin iframe clicks use mapped coordinates', async () => {
   const { context, extensionId } = await launch();
   try {
@@ -1161,7 +1272,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await resetMock();
     await openFixture(context, '/article');
     let panel = await openPanel(context, extensionId);
-    const keyBefore = await panel.evaluate(() => chrome.storage.session.get('apiKey'));
+    const keyBefore = await panel.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(keyBefore.apiKey.value).toBe('test-key');
 
     const openAdvanced = async () => {
@@ -1178,7 +1289,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await panel.locator('#save-settings').click();
     await expect(panel.locator('#settings-status')).toContainText('Saved');
     expect((await panel.evaluate(() => chrome.storage.local.get('apiConfig'))).apiConfig.effort).toBe('high');
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
 
     await panel.close();
     panel = await openPanel(context, extensionId, { seed: false });
@@ -1192,7 +1303,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     expect(requests.length).toBeGreaterThan(0);
     expect(requests.every((request) => request.path === '/v1/chat/completions')).toBe(true);
     expect(requests.every((request) => request.body.reasoning_effort === 'high')).toBe(true);
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
 
     await openAdvanced();
     await panel.locator('#protocol').selectOption('anthropic');
@@ -1201,7 +1312,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await expect(panel.locator('#settings-status')).toContainText('Saved');
     expect(await panel.evaluate(async () => (await chrome.storage.local.get('apiConfig')).apiConfig))
       .toMatchObject({ protocol: 'anthropic', effort: 'max' });
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
     count = (await mockRequests()).length;
     await sendText(panel, 'What does the second paragraph say?');
     await answerWhen(panel, 'page text', 0);
@@ -1217,7 +1328,7 @@ test('reasoning effort saves without clearing the key and reaches each protocol'
     await panel.locator('#effort').selectOption('default');
     await panel.locator('#save-settings').click();
     await expect(panel.locator('#settings-status')).toContainText('Saved');
-    expect((await panel.evaluate(() => chrome.storage.session.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
+    expect((await panel.evaluate(() => chrome.storage.local.get('apiKey'))).apiKey).toEqual(keyBefore.apiKey);
     count = (await mockRequests()).length;
     await sendText(panel, 'What is this page about?');
     await answerWhen(panel, 'page text', 0);
@@ -1616,7 +1727,7 @@ test('settings number keys save, expand, replay, and follow links', async () => 
     await panel.locator('#save-settings').focus();
     await panel.keyboard.press('Control+Shift+4');
     await expect(panel.locator('#settings-status')).toContainText('Saved');
-    const stored = await panel.evaluate(() => chrome.storage.session.get('apiKey'));
+    const stored = await panel.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(stored.apiKey.value).toBe('number-key');
 
     await expect(panel.locator('#settings')).toBeVisible();
@@ -1717,7 +1828,7 @@ test('Close panel uses native close, keeps settings, and reports a failure in pl
     await expect(panel.locator('#ask')).toBeHidden();
 
     const stored = await panel.evaluate(async () => ({
-      key: (await chrome.storage.session.get('apiKey')).apiKey,
+      key: (await chrome.storage.local.get('apiKey')).apiKey,
       mode: (await chrome.storage.local.get('outputMode')).outputMode,
     }));
     expect(stored.key?.value).toBe('test-key');
@@ -1823,7 +1934,7 @@ test('changing the API origin clears the old key', async () => {
     await expect.poll(async () => (await announcements(panel)).includes('old key was cleared')).toBe(true);
     await expect(panel.locator('#api-key')).toBeFocused();
     await expect(panel.locator('#api-key')).toHaveValue('');
-    const stored = await panel.evaluate(() => chrome.storage.session.get('apiKey'));
+    const stored = await panel.evaluate(() => chrome.storage.local.get('apiKey'));
     expect(stored.apiKey).toBeUndefined();
     expect(await page.title()).toBe('Event schedule');
   } finally {
