@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const uid = () => crypto.randomUUID();
 const SETUP_PAGE = location.search.includes('setup=1');
 const START_ACTIVATION_TIMEOUT_MS = 10_000;
+const COLD_PROMPT_SETTLE_MS = 1_000;
 
 function openSentence() {
   const shortcut = shortcutFor('open-assistant');
@@ -178,6 +179,7 @@ const speech = new Speech({ lang: 'en-US' });
 speech.attach({
   liveEl: $('sr-status'),
   onWrite: (text, urgent) => debugLog.add(urgent ? 'speech.urgent' : 'speech.status', { text }),
+  onEvent: (kind, data) => debugLog.add(kind, data),
 });
 
 const turns = createTurns();
@@ -324,6 +326,9 @@ async function send(type, payload = {}) {
 // Cancels the current listening session, playback cue, and the single-use
 // listen authorization. Any older async continuation becomes stale.
 function cancelVoice() {
+  // A cancelled session ends without a voice.end event; record it so an
+  // exported log shows why listening stopped.
+  if (state.listening || speech.listening) debugLog.add('voice.cancel', { recognizing: speech.listening });
   state.voiceGeneration += 1;
   state.listenRequest = null;
   state.entrySeq += 1;
@@ -420,6 +425,14 @@ async function listenOnce(requestId, seq) {
       // Keep the activation-gated resume request ahead of every await; the
       // spoken prompt must still finish before the microphone opens.
       const audioReady = speech.resumeAudio();
+      // VoiceOver skips a live region written while the panel document is
+      // still settling, so on macOS a panel the shortcut just opened waits a
+      // moment before it says "Listening.". Other systems keep their timing.
+      const settle = detectPlatform() === 'voiceover' ? COLD_PROMPT_SETTLE_MS - performance.now() : 0;
+      if (settle > 0) {
+        await new Promise((resolve) => { setTimeout(resolve, settle); });
+        if (!owned()) return;
+      }
       const prompt = await say('Listening.');
       if (!owned()) return;
       if (!usableNow() || prompt.interrupted) {
@@ -557,10 +570,11 @@ async function onVoiceError(error) {
   }
   cancelVoice();
   if (error === 'audio-capture') {
-    state.voiceReady = false;
-    state.voiceRetry = true;
-    updateVoiceSetup({ local: speech.localStatus, mic: state.micState, ready: false });
-    await say(`No microphone is available. Connect one. ${listenAction()} to try again.`, { urgent: true });
+    // Errors arrive here only after the ready tones, so a microphone was
+    // capturing and then stopped (on macOS, often an iPhone microphone that
+    // went away). As with a device failure before the tones, the prepared pack
+    // stays usable: the next listen can start at once.
+    await say(`The microphone stopped while listening. ${listenAction()} to try again.`, { urgent: true });
   } else if (error === 'language-not-supported') {
     state.voiceReady = false;
     state.voiceRetry = true;
@@ -1227,6 +1241,10 @@ function finishChoice(choiceSetId, option, reason = 'answered') {
   // A question answered or replaced before its reading left the queue must
   // not be read out after it is gone.
   speech.dropPending(choiceTag(current.set.id));
+  // The question is settled, so its reading time no longer holds back the
+  // confirmation: the Control chord that answered it already stopped the
+  // reader, and the rest of its hold (up to six seconds) would be silence.
+  speech.releaseShown(choiceTag(current.set.id));
   current.set = closeChoiceSet(current.set, reason);
   // An expired, replaced, or reset question is not an answer; only an explicit
   // cancel is a refusal. A Cancel option counts only when the panel wrote it:
