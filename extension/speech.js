@@ -1,3 +1,5 @@
+import { playExtensionVoice } from './extension-voice.js';
+
 // Speech output and recognition. Pure helpers are exported for unit tests; the
 // class touches Chrome APIs only when its methods run.
 export const SOUND_CUES = Object.freeze({
@@ -136,6 +138,9 @@ export class Speech {
     this.queue = [];
     this.queueTimer = null;
     this.shown = null;
+    this.extensionVoice = false;
+    this.playback = null;
+    this.waitingForInput = false;
     this.quietUntil = 0;
     this.audio = null;
     this.listening = false;
@@ -159,9 +164,23 @@ export class Speech {
     this.onWrite = null;
   }
 
-  attach({ liveEl, onWrite = null }) {
+  attach({ liveEl, onWrite = null, onPlaybackError = null }) {
     this.liveEl = liveEl;
     this.onWrite = onWrite;
+    this.onPlaybackError = onPlaybackError;
+  }
+
+  setExtensionVoice(enabled) {
+    if (this.extensionVoice === enabled) return;
+    this.extensionVoice = enabled;
+    this.clearCurrentAnnouncement();
+    this.pumpQueue();
+  }
+
+  resumeAnnouncements() {
+    if (!this.waitingForInput) return;
+    this.waitingForInput = false;
+    if (this.extensionVoice) this.pumpQueue();
   }
 
   async resumeAudio() {
@@ -299,7 +318,7 @@ export class Speech {
   }
 
   scheduleWorking(delay) {
-    if (!this.workingActive || this.workingTimer) return;
+    if (!this.workingActive || this.workingTimer || this.playback) return;
     const token = this.workingToken;
     // A tone over a screen reader buries the message. While a message still
     // holds the region, wait out the rest of its hold instead of playing.
@@ -307,6 +326,7 @@ export class Speech {
     const wait = quiet > 0 ? Math.max(delay, quiet) : delay;
     this.workingTimer = setTimeout(() => {
       this.workingTimer = null;
+      if (this.playback) return;
       if (this.quietUntil - Date.now() > 0) {
         this.scheduleWorking(WORKING_GAP_MS);
         return;
@@ -325,7 +345,7 @@ export class Speech {
     const running = await this.resumeAudio();
     if (!this.workingActive || token !== this.workingToken) return;
     // A message may have entered the region while audio was resuming.
-    if (this.quietUntil - Date.now() > 0) {
+    if (this.playback || this.quietUntil - Date.now() > 0) {
       this.scheduleWorking(WORKING_GAP_MS);
       return;
     }
@@ -365,28 +385,23 @@ export class Speech {
     }
   }
 
-  // One region, one queue. Both readers then speak the same messages in the
-  // same order: an urgent message goes ahead of what is still pending rather
-  // than racing a second region whose priority each reader resolves
-  // differently. Returns whether the message was accepted, which is delivery
-  // to the page and never proof that a reader spoke it.
+  // One queue for both output modes. Urgent messages go ahead of what is
+  // still pending. Returns whether the queue accepted the message.
   // A tag names what a message is about, so the message can be withdrawn while
   // it is still waiting once that thing is gone; see dropPending.
   writeStatus(text, urgent = false, tag = null) {
     return this.enqueue(text, { urgent, tag }) !== null;
   }
 
-  // Queues one message and returns a promise that settles once: delivered
-  // when the message is written to the region, not delivered when it is
-  // withdrawn first. Returns null when there is no region to write to.
-  enqueue(text, { urgent = false, tag = null } = {}) {
+  // Resolves at the live-region write or at the end of extension playback.
+  enqueue(text, { urgent = false, tag = null, beforeListening = null } = {}) {
     const target = this.liveEl;
-    if (!target || target.isConnected === false) return null;
+    if (!this.extensionVoice && (!target || target.isConnected === false)) return null;
     const value = String(text);
     this.onWrite?.(value, urgent);
     let settle;
-    const written = new Promise((resolve) => { settle = resolve; });
-    const entry = { value, urgent, tag, settle };
+    const delivery = new Promise((resolve) => { settle = resolve; });
+    const entry = { value, urgent, tag, settle, beforeListening };
     if (urgent) {
       // An untagged pending message describes a state this one supersedes.
       // A tagged one is about something its owner still holds open, such as
@@ -407,13 +422,13 @@ export class Speech {
       this.queue.push(entry);
     }
     this.pumpQueue();
-    return written;
+    return delivery;
   }
 
   // Withdraws messages with this tag that have not been written yet. A
   // question answered or replaced while its reading still waits in the queue
   // must not be read out afterwards. The message already in the region is left
-  // alone: it may be mid-sentence, and cutting it off is the reader's job.
+  // alone. Extension playback can be stopped when its question closes.
   dropPending(tag) {
     if (tag == null) return;
     this.queue = this.queue.filter((entry) => {
@@ -421,6 +436,10 @@ export class Speech {
       entry.settle(false);
       return false;
     });
+    if (this.playback && this.shown?.tag === tag) {
+      this.clearCurrentAnnouncement();
+      this.pumpQueue();
+    }
   }
 
   // Writes one message, then holds the region for an estimate of how long a
@@ -430,9 +449,13 @@ export class Speech {
   // message from overwriting one that was just written, so the region itself
   // can stay atomic and ephemeral.
   pumpQueue() {
-    if (this.queueTimer) return;
+    if (this.queueTimer || this.playback || (this.extensionVoice && this.waitingForInput)) return;
     const entry = this.queue.shift();
     if (!entry) return;
+    if (this.extensionVoice) {
+      void this.playAnnouncement(entry);
+      return;
+    }
     const target = this.liveEl;
     if (!target || target.isConnected === false) {
       entry.settle(false);
@@ -444,6 +467,7 @@ export class Speech {
     this.silenceWorking();
     this.showMessage(target, entry.value);
     this.shown = entry;
+    if (entry.beforeListening?.()) this.waitingForInput = true;
     entry.settle(true);
     const hold = speechHoldMs(entry.value);
     this.quietUntil = Date.now() + hold;
@@ -455,6 +479,24 @@ export class Speech {
       this.clearLive();
       this.pumpQueue();
     }, hold);
+  }
+
+  async playAnnouncement(entry) {
+    const playback = new AbortController();
+    this.playback = playback;
+    this.shown = entry;
+    this.silenceWorking();
+    const spoken = await playExtensionVoice(entry.value, this.lang, playback.signal);
+    if (this.playback !== playback) return;
+    this.playback = null;
+    this.shown = null;
+    // The mic can take a moment to open after this resolves. Hold back
+    // queued audio only while the listen request still owns the prompt.
+    if (spoken && entry.beforeListening?.()) this.waitingForInput = true;
+    if (!spoken) this.onPlaybackError?.();
+    entry.settle(spoken ? true : 'extension-voice');
+    this.pumpQueue();
+    this.scheduleWorking(WORKING_DELAY_MS);
   }
 
   // One mutation per message: an empty-then-fill write makes some readers
@@ -489,12 +531,23 @@ export class Speech {
       return false;
     });
     if (this.shown && kept.has(this.shown.tag)) return;
+    this.clearCurrentAnnouncement();
+    this.pumpQueue();
+  }
+
+  clearCurrentAnnouncement() {
+    if (this.playback) {
+      const playback = this.playback;
+      this.playback = null;
+      this.shown.settle('interrupted');
+      playback.abort();
+      this.scheduleWorking(WORKING_DELAY_MS);
+    }
     if (this.queueTimer) clearTimeout(this.queueTimer);
     this.queueTimer = null;
     this.shown = null;
     this.quietUntil = 0;
     this.clearLive();
-    this.pumpQueue();
   }
 
   clearStatus() {
@@ -502,20 +555,19 @@ export class Speech {
   }
 
   // Stopping recording here keeps a readback from being captured as a new
-  // command. Settles once the message is written to the region (delivered) or
-  // withdrawn before that (not delivered). Written is not spoken: nothing
-  // reports when a reader finishes.
-  async announce(text, { urgent = false, tag = null } = {}) {
+  // command. Only extension playback reports when speech actually finishes.
+  async announce(text, { urgent = false, tag = null, beforeListening = null } = {}) {
     const value = String(text ?? '').trim();
     if (!value) return { delivered: true, interrupted: false, reason: null };
     this.stopListening();
-    const written = this.enqueue(value, { urgent, tag });
-    if (!written) return { delivered: false, interrupted: false, reason: 'no-region' };
-    const delivered = await written;
+    if (!beforeListening) this.resumeAnnouncements();
+    const delivery = this.enqueue(value, { urgent, tag, beforeListening });
+    if (!delivery) return { delivered: false, interrupted: false, reason: 'no-region' };
+    const outcome = await delivery;
     return {
-      delivered,
-      interrupted: false,
-      reason: delivered ? null : 'withdrawn',
+      delivered: outcome === true,
+      interrupted: outcome === 'interrupted',
+      reason: outcome === true ? null : outcome || 'withdrawn',
     };
   }
 

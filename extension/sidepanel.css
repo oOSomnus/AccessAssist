@@ -90,8 +90,10 @@ label { display: block; margin-top: var(--space-sm); font-weight: 600; }
 #settings-form .hint { margin-top: var(--space-xs); }
 #advanced-api { margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
 #advanced-api > summary,
+#demo-options > summary,
 #voice-help > summary { min-height: 44px; padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-muted); border-radius: var(--radius-stock); background: var(--color-cotton); font-weight: 600; cursor: pointer; }
 #advanced-api > summary:hover,
+#demo-options > summary:hover,
 #voice-help > summary:hover { border-color: var(--color-ink); background: var(--color-paper-3); }
 #advanced-api[open] > summary,
 #voice-help[open] > summary { margin-bottom: var(--space-sm); }
@@ -103,6 +105,8 @@ label { display: block; margin-top: var(--space-sm); font-weight: 600; }
 .service-settings .account:empty { display: none; }
 #save-settings { margin-top: var(--space-sm); }
 #replay-intro, #export-log { align-self: flex-start; }
+#demo-options label { display: flex; align-items: center; gap: var(--space-xs); min-height: 44px; margin-top: var(--space-xs); }
+#demo-options input { flex: none; margin: 0; width: 1.125rem; height: 1.125rem; accent-color: var(--color-board); }
 .shortcut-help { padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
 .shortcut-help h3 { margin: 0; }
 #shortcut-status { display: grid; gap: var(--space-sm); margin: var(--space-sm) 0 0; }
@@ -166,6 +170,10 @@ input[type="text"], input[type="url"], input[type="password"], select {
 /* position: relative contains the visually hidden heading; without it that
    absolutely positioned element stretches the document's scroll height. */
 #composer { position: relative; flex: none; padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); background: var(--color-paper); }
+#typed-command { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-xs); margin-bottom: var(--space-sm); }
+#typed-command label { grid-column: 1 / -1; margin: 0; }
+#command-text { min-width: 0; }
+#extension-voice-error { margin: var(--space-xs) 0; }
 .buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xs); }
 .buttons > * { overflow-wrap: anywhere; }
 

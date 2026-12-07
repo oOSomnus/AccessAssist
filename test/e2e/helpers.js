@@ -301,8 +301,8 @@ function voiceStubs(options) {
   }
 }
 
-export async function launch({ voice = null, deviceScaleFactor = 1, locale = 'en-US', args = [] } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'accessassist-'));
+export async function launch({ voice = null, deviceScaleFactor = 1, locale = 'en-US', args = [], profileDir } = {}) {
+  const dir = profileDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'accessassist-'));
   const context = await chromium.launchPersistentContext(dir, {
     channel: 'chromium',
     headless: true,

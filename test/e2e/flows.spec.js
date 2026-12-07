@@ -176,7 +176,7 @@ test('a cold panel loads hidden from screen readers, then names Listen first', a
         stage: document.body.dataset.quiet ?? null,
         active: document.activeElement?.id || document.activeElement?.tagName || null,
         listenHidden: hidden('listen'),
-        restHidden: hidden('settings-toggle') && hidden('transcript') && hidden('pause'),
+        restHidden: hidden('settings-toggle') && hidden('transcript') && hidden('pause') && hidden('typed-command'),
         statusHidden: hidden('sr-status'),
       });
       addEventListener('load', () => {
@@ -193,7 +193,7 @@ test('a cold panel loads hidden from screen readers, then names Listen first', a
     });
     const panel = await openPanel(context, extensionId);
     await expect.poll(() => panel.evaluate(() => window.__aaAtLoad ?? null)).toEqual({
-      stage: 'all', active: 'BODY', listenHidden: true, restHidden: true, statusHidden: false, quiet: 8,
+      stage: 'all', active: 'BODY', listenHidden: true, restHidden: true, statusHidden: false, quiet: 9,
     });
     // With no entry, Listen alone is exposed and focused; with no input at all,
     // the rest appears shortly after.
