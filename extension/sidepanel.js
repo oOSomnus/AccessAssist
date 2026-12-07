@@ -11,6 +11,11 @@ const $ = (id) => document.getElementById(id);
 const uid = () => crypto.randomUUID();
 const SETUP_PAGE = location.search.includes('setup=1');
 const START_ACTIVATION_TIMEOUT_MS = 10_000;
+const DEMO_CONTROLS = Object.freeze({
+  typedCommands: 'enable-typed-commands',
+  extensionVoice: 'use-extension-voice',
+});
+const DEMO_KEYS = Object.keys(DEMO_CONTROLS);
 
 function openSentence() {
   const shortcut = shortcutFor('open-assistant');
@@ -45,7 +50,9 @@ function introText() {
     'Voice needs microphone access and a one-time English speech pack. Choose Prepare voice to set it up; Chrome asks once for the microphone.',
     'A double tone means the microphone is ready; say your command. I say "working" before I start. Choices are numbered: say one, two, or press Control plus Shift plus a number key.',
     'You can say help, repeat choices, cancel, or undo at any time.',
-    'Press Control on its own to stop speech already being read; that works in VoiceOver, Narrator, NVDA, and JAWS.',
+    speech.extensionVoice
+      ? 'Choose Pause to stop extension speech.'
+      : 'Press Control on its own to stop speech already being read; that works in VoiceOver, Narrator, NVDA, and JAWS.',
     'Speech is recognized on this device. Spoken commands and page content you allow are sent only to the AI service you configure.',
     replaySentence(),
   ].join(' ');
@@ -177,7 +184,15 @@ window.addEventListener('unhandledrejection', (event) => debugLog.add('panel.rej
 const speech = new Speech({ lang: 'en-US' });
 speech.attach({
   liveEl: $('sr-status'),
-  onWrite: (text, urgent) => debugLog.add(urgent ? 'speech.urgent' : 'speech.status', { text }),
+  onWrite: SETUP_PAGE ? null : (text, urgent) => debugLog.add(urgent ? 'speech.urgent' : 'speech.status', { text }),
+  onPlaybackError: () => {
+    const warning = $('extension-voice-error');
+    warning.textContent = 'Extension voice could not play. Turn off Use extension voice in Settings under Demo options, then retry.';
+    warning.hidden = false;
+  },
+});
+window.addEventListener('pagehide', () => {
+  if (speech.extensionVoice) speech.cancelQueue();
 });
 
 const turns = createTurns();
@@ -330,6 +345,7 @@ function cancelVoice() {
   state.prepareAbort?.abort();
   state.prepareAbort = null;
   speech.stopListening();
+  speech.resumeAnnouncements();
   syncWorking();
 }
 
@@ -338,6 +354,7 @@ function cancelVoice() {
 function consumeListen() {
   state.listenRequest = null;
   state.entrySeq += 1;
+  speech.resumeAnnouncements();
   if ($('mode-line').textContent.startsWith('Listening')) updateModeLine();
   // A cold listen shortcut kept the panel hidden for this listen.
   revealPanel('listen-end', { focus: true });
@@ -348,18 +365,14 @@ let sayToken = 0;
 // resolving; wait for that first bind instead of starting a tab-less turn.
 let initialTabBind = Promise.resolve();
 
-// Preempts only output ownership: it never consumes a ChoiceSet, clears the
-// draft, or resets history.
-// Deliberately leaves the announcement queue alone. This also fires from
-// focusin and pointerdown handlers, so the panel reaches it while announcing
-// its own messages — openSettingsForKey focusing the key field is one path.
-// Dropping the queue here would discard the failure the panel just enqueued.
-// An urgent message already clears what it supersedes, and the explicit stop
-// paths below call speech.cancelQueue() themselves.
-function interruptOutput() {
+// Internal focus changes can invalidate output ownership without discarding
+// announcements. Actual input can also stop extension playback and clear its
+// queue without consuming a choice, clearing the draft, or resetting history.
+function interruptOutput({ stopExtensionVoice = false } = {}) {
   sayToken += 1;
   state.sayPending = false;
   speech.cancelCue();
+  if (stopExtensionVoice && speech.extensionVoice) speech.cancelQueue();
   syncWorking();
 }
 
@@ -380,11 +393,11 @@ function syncWorking() {
   );
 }
 
-async function say(text, { urgent = false, tag = null } = {}) {
+async function say(text, { urgent = false, tag = null, beforeListening = false } = {}) {
   const token = ++sayToken;
   state.sayPending = true;
   syncWorking();
-  const outcome = await speech.announce(text, { urgent, tag });
+  const outcome = await speech.announce(text, { urgent, tag, beforeListening });
   const current = token === sayToken;
   if (current) {
     state.sayPending = false;
@@ -392,7 +405,7 @@ async function say(text, { urgent = false, tag = null } = {}) {
   }
   return {
     delivered: current && outcome.delivered === true,
-    // Reached the region, even if a newer output took over meanwhile.
+    // Reached the selected output, even if a newer message took over meanwhile.
     written: outcome.delivered === true,
     interrupted: !current || outcome.interrupted === true,
     reason: outcome.reason ?? null,
@@ -420,7 +433,7 @@ async function listenOnce(requestId, seq) {
       // Keep the activation-gated resume request ahead of every await; the
       // spoken prompt must still finish before the microphone opens.
       const audioReady = speech.resumeAudio();
-      const prompt = await say('Listening.');
+      const prompt = await say('Listening.', { beforeListening: true });
       if (!owned()) return;
       if (!usableNow() || prompt.interrupted) {
         consumeListen();
@@ -429,7 +442,7 @@ async function listenOnce(requestId, seq) {
       if (!prompt.delivered) {
         throw Object.assign(
           new Error('The Listening prompt could not be delivered.'),
-          { code: 'listening-prompt' },
+          { code: prompt.reason === 'extension-voice' ? prompt.reason : 'listening-prompt' },
         );
       }
       if (!(await audioReady)) {
@@ -472,7 +485,7 @@ async function listenOnce(requestId, seq) {
       consumeListen();
       // A prepared pack stays usable after a device or cue failure; only a
       // recognition capability failure needs preparation again.
-      const transient = ['audio-capture', 'mic', 'listening', 'listening-prompt', 'start', 'start-timeout']
+      const transient = ['audio-capture', 'mic', 'listening', 'listening-prompt', 'extension-voice', 'start', 'start-timeout']
         .includes(error?.code);
       if (!transient) {
         state.voiceReady = false;
@@ -484,7 +497,7 @@ async function listenOnce(requestId, seq) {
         focusVoiceSetup();
       }
       await speech.play('fail');
-      await say(voiceStartError(error), { urgent: true });
+      if (error?.code !== 'extension-voice') await say(voiceStartError(error), { urgent: true });
       updateModeLine();
       syncWorking();
     } finally {
@@ -514,7 +527,7 @@ async function onVoiceResult(text, info, choiceSetId) {
     && (state.choice?.set.id ?? null) === choiceSetId;
   if (!unchanged) return;
   if (!readback.delivered) {
-    if (!readback.interrupted) {
+    if (!readback.interrupted && readback.reason !== 'extension-voice') {
       // Withdrawn means a more urgent message replaced the readback before it
       // was written; otherwise there was no region to write it to.
       const why = readback.reason === 'withdrawn'
@@ -930,7 +943,7 @@ function enterVoice() {
 // creates its own single-use authorization after the last await.
 async function requestVoice() {
   cancelVoice();
-  interruptOutput();
+  interruptOutput({ stopExtensionVoice: true });
   if (!state.ready) return false;
   if (state.voiceReady) {
     if (!(await apiReady())) return false;
@@ -1330,6 +1343,7 @@ function presentSet(set, { timeoutMs = 0, sourceSites = [], declinable = false, 
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
+    const extensionVoice = speech.extensionVoice;
     const current = {
       set, resolve, timer: null, sourceSites: [...sourceSites], declinable, panelOptions, turn: turns.current,
     };
@@ -1345,7 +1359,8 @@ function presentSet(set, { timeoutMs = 0, sourceSites = [], declinable = false, 
     focusChoiceOption();
     syncWorking();
     void announceChoice(current).then((outcome) => {
-      if (state.choice !== current || !outcome.delivered || !timeoutMs) return;
+      // The question is already visible if extension speech is interrupted.
+      if (state.choice !== current || !timeoutMs || (!outcome.delivered && !extensionVoice)) return;
       current.set = { ...current.set, expiresAt: Date.now() + timeoutMs };
       current.timer = setTimeout(() => {
         if (state.choice !== current) return;
@@ -1455,12 +1470,13 @@ let introGeneration = 0;
 const INTRO_TAG = 'intro';
 async function runIntro({ page = true } = {}) {
   const token = ++introGeneration;
+  const extensionVoice = speech.extensionVoice;
   // Tagged so a new entry clearing the queue lets the introduction through
   // instead of dropping it; the first run is marked seen when it is claimed.
   const outcome = await say(introText(), { tag: INTRO_TAG });
   if (!outcome.delivered) {
     // It reached the region; a newer output only took over afterwards.
-    if (outcome.written) return false;
+    if (outcome.written || (extensionVoice && outcome.interrupted)) return false;
     if (token === introGeneration) {
       speech.writeStatus('The introduction was interrupted. Use Replay introduction to hear it again.');
     }
@@ -1803,7 +1819,7 @@ async function advance(turn) {
         blockedBySpeech = !spoken.interrupted;
         recordResults();
         turn.signal.removeEventListener('abort', onAbort);
-        if (blockedBySpeech && turn.isCurrent()) {
+        if (blockedBySpeech && spoken.reason !== 'extension-voice' && turn.isCurrent()) {
           speech.writeStatus(
             'The assistant message could not be spoken. This turn stopped before its next tool.',
             true,
@@ -1884,7 +1900,7 @@ async function runTurn(text) {
     const spoken = await say('working');
     if (!turn.isCurrent()) return;
     if (!spoken.delivered) {
-      if (!spoken.interrupted) announceWorkingFailed();
+      if (!spoken.interrupted) announceWorkingFailed(spoken.reason);
       return;
     }
     await advance(turn);
@@ -1905,8 +1921,9 @@ async function runTurn(text) {
   }
 }
 
-function announceWorkingFailed() {
+function announceWorkingFailed(reason) {
   void speech.play('fail');
+  if (reason === 'extension-voice') return;
   speech.writeStatus(`The working announcement could not be delivered, so this request did not run. Check that your screen reader is working. ${listenAction()} to try again.`, true);
 }
 
@@ -1993,7 +2010,7 @@ async function submitMessage(raw) {
       const spoken = await say('working');
       if (!turn.isCurrent()) return;
       if (!spoken.delivered) {
-        if (!spoken.interrupted) announceWorkingFailed();
+        if (!spoken.interrupted) announceWorkingFailed(spoken.reason);
         return;
       }
       const outcome = await performUndo(turn);
@@ -2009,6 +2026,20 @@ async function submitMessage(raw) {
     return;
   }
   await startTurn(text);
+}
+
+function submitTypedCommand(event) {
+  event.preventDefault();
+  if (!state.ready || $('typed-command').hidden) return;
+  const field = $('command-text');
+  const text = field.value.trim();
+  field.focus();
+  if (!text) return;
+  field.value = '';
+  if (speech.extensionVoice) interruptOutput({ stopExtensionVoice: true });
+  if (state.choice) cancelVoice();
+  void submitMessage(text);
+  updateModeLine();
 }
 
 async function pauseAssistant() {
@@ -3132,16 +3163,13 @@ async function handleEntryIntent(intent, { cold = false } = {}) {
   // stale from here on.
   state.deferChoiceFocus = false;
   interruptOutput();
-  // A new entry owns the panel; messages queued for the old one are stale.
-  // Two are not: the question of a choice that stays open, which the entry
-  // focuses but does not read again, and a first-run introduction that has
-  // already been marked seen. A replay entry reads the introduction itself.
-  speech.cancelQueue({
-    keep: [
-      state.choice ? choiceTag(state.choice.set.id) : null,
-      intent.mode === 'intro' ? null : INTRO_TAG,
-    ],
-  });
+  // Screen-reader entry preserves the open question and first-run intro.
+  // A fresh extension voice request can cut either announcement short.
+  const keep = speech.extensionVoice && (!cold || intent.mode === 'voice') ? [] : [
+    state.choice ? choiceTag(state.choice.set.id) : null,
+    intent.mode === 'intro' ? null : INTRO_TAG,
+  ];
+  speech.cancelQueue({ keep });
   cancelVoice();
   // A warm entry-shortcut notification already transferred keyboard focus
   // before the serialized claim; asking the window again would repeat its
@@ -3219,6 +3247,60 @@ function fillSettings() {
   toggleAnthropicFields();
   toggleServiceFields();
   $('api-key').value = '';
+}
+
+function applyDemoOption(key, value) {
+  const enabled = value === true;
+  $(DEMO_CONTROLS[key]).checked = enabled;
+  if (key === 'typedCommands') {
+    const form = $('typed-command');
+    if (!enabled) {
+      if (form.contains(document.activeElement)) $('listen').focus();
+      $('command-text').value = '';
+    }
+    form.hidden = !enabled;
+    return;
+  }
+  if (speech.extensionVoice === enabled) return;
+  $('extension-voice-error').hidden = true;
+  for (const id of ['settings-status', 'voice-status']) {
+    if (enabled) $(id).removeAttribute('role');
+    else $(id).setAttribute('role', 'status');
+  }
+  $('pause').textContent = enabled ? '2 Pause' : '2 Stop listening';
+  speech.setExtensionVoice(enabled);
+}
+
+function initializeDemoOptions(stored) {
+  for (const key of DEMO_KEYS) {
+    applyDemoOption(key, stored[key]);
+    $(DEMO_CONTROLS[key]).disabled = false;
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return;
+    for (const key of DEMO_KEYS) {
+      if (changes[key]) applyDemoOption(key, changes[key].newValue);
+    }
+  });
+}
+
+async function saveDemoOption(key, control) {
+  const enabled = control.checked;
+  const error = $('demo-settings-error');
+  error.hidden = true;
+  applyDemoOption(key, enabled);
+  try {
+    await chrome.storage.local.set({ [key]: enabled });
+    if (key === 'extensionVoice' && enabled && speech.extensionVoice) {
+      speech.writeStatus('Extension voice enabled.');
+    }
+  } catch {
+    const stored = await chrome.storage.local.get(key).catch(() => ({ [key]: !enabled }));
+    applyDemoOption(key, stored[key]);
+    error.textContent = 'Could not save the demo option. Try again.';
+    error.hidden = false;
+    speech.writeStatus(error.textContent, true);
+  }
 }
 
 // Only the chosen service's controls are shown, so the numbers 1 to 3 always
@@ -3586,6 +3668,20 @@ async function updateShortcutStatus() {
   }
 }
 
+function bindExtensionVoiceInterruption() {
+  const stopOnInput = (event) => {
+    if (!speech.extensionVoice || !event.isTrusted) return;
+    if (event.type === 'keydown' && PURE_MODIFIER_KEYS.has(event.key)) return;
+    if (event.type === 'click' && event.detail !== 0) return;
+    interruptOutput({ stopExtensionVoice: true });
+  };
+  // Capture user input before its handlers can queue a new response. Trusted
+  // clicks without a pointer cover keyboard and assistive-tech activation.
+  for (const type of ['pointerdown', 'keydown', 'input', 'click']) {
+    document.addEventListener(type, stopOnInput, true);
+  }
+}
+
 function bindEvents() {
   // Real interaction inside the assistant preempts speech; the original page
   // is deliberately not watched.
@@ -3635,6 +3731,11 @@ function bindEvents() {
     void runIntro({ page: false });
   });
   $('export-log').addEventListener('click', () => void exportDebugLog());
+  $('typed-command').addEventListener('submit', submitTypedCommand);
+  for (const key of DEMO_KEYS) {
+    const control = $(DEMO_CONTROLS[key]);
+    control.addEventListener('change', () => void saveDemoOption(key, control));
+  }
   $('settings-form').addEventListener('submit', (event) => void saveSettings(event));
   $('protocol').addEventListener('change', toggleAnthropicFields);
   $('service').addEventListener('change', toggleServiceFields);
@@ -3773,7 +3874,7 @@ async function undoFromButton() {
     const spoken = await say('working');
     if (!turn.isCurrent()) return;
     if (!spoken.delivered) {
-      if (!spoken.interrupted) announceWorkingFailed();
+      if (!spoken.interrupted) announceWorkingFailed(spoken.reason);
       return;
     }
     const outcome = await performUndo(turn);
@@ -3829,7 +3930,8 @@ async function closePanel() {
 }
 
 async function loadPreferences() {
-  const stored = await chrome.storage.local.get(['apiConfig', 'outputMode', 'screenReader', 'lastKeyConfig', 'lastChatgptConfig', 'chatgptAuth', 'apiKey']);
+  const stored = await chrome.storage.local.get(['apiConfig', 'outputMode', 'screenReader', 'lastKeyConfig', 'lastChatgptConfig', 'chatgptAuth', 'apiKey', ...DEMO_KEYS]);
+  initializeDemoOptions(stored);
   if ('outputMode' in stored) await chrome.storage.local.remove('outputMode');
   state.config = stored.apiConfig ?? { ...DEFAULT_API_CONFIG };
   state.lastKeyConfig = usesChatgpt(stored.lastKeyConfig) ? null : stored.lastKeyConfig ?? null;
@@ -4011,6 +4113,7 @@ function watchQuietLoad() {
 
 async function initializePanel() {
   watchQuietLoad();
+  bindExtensionVoiceInterruption();
   if (SETUP_PAGE) {
     revealPanel('setup');
     await initializeSetupPage();
@@ -4084,9 +4187,7 @@ async function initializeSetupPage() {
   // The setup page returns before loadPreferences; drop only the obsolete
   // output preference and leave the rest of the stored configuration alone.
   await chrome.storage.local.remove('outputMode').catch(() => {});
-  // Same hidden channel as the panel. The visible #voice-status line is written
-  // separately by setVoiceStatus, so the ephemeral clear cannot wipe it.
-  speech.attach({ liveEl: $('sr-status') });
+  initializeDemoOptions(await chrome.storage.local.get(DEMO_KEYS));
   $('start-using').addEventListener('click', () => void startPreparation({ setup: true, force: true }));
   $('return-assistant').addEventListener('click', () => void returnToAssistant());
   guardModifiedSpace();
@@ -4153,6 +4254,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!current || $('ask').hidden || String(current.set.id) !== message.choiceId) return;
     debugLog.add('choice.page-key', { key: message.key });
     state.deferChoiceFocus = false;
+    if (speech.extensionVoice) interruptOutput({ stopExtensionVoice: true });
     if (!selectOption(current.set.id, message.key)) void say('There is no such choice.');
     return;
   }
