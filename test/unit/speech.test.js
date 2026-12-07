@@ -1317,6 +1317,97 @@ test('a missing live target is not delivered and an empty announcement is a no-o
   }
 });
 
+test('extension voice serializes playback and holds queued audio until listening ends', async () => {
+  fakeBrowser();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_, options, play) => play() } });
+  const liveEl = fakeLive();
+  const playback = [];
+  globalThis.chrome.tts = {
+    getVoices: async () => [
+      { voiceName: 'Remote US', lang: 'en-US', remote: true, eventTypes: ['end'] },
+      { voiceName: 'Local UK', lang: 'en-GB', remote: false, eventTypes: ['end'] },
+      { voiceName: 'Local US', lang: 'en-US', remote: false, eventTypes: ['end'] },
+    ],
+    speak: (text, options) => playback.push({ text, options }),
+  };
+  const speech = new Speech();
+  speech.attach({ liveEl });
+  try {
+    speech.setExtensionVoice(true);
+    const prompt = speech.announce('Listening.', { beforeListening: () => true });
+    const observed = track(prompt);
+    speech.writeStatus('A queued status.');
+    await settle();
+    assert.deepEqual(playback.map(({ text }) => text), ['Listening.']);
+    assert.equal(playback[0].options.voiceName, 'Local US');
+    assert.equal(observed.outcome, undefined);
+    assert.equal(liveEl.textContent, '');
+
+    playback[0].options.onEvent({ type: 'end' });
+    assert.equal((await prompt).delivered, true);
+    assert.equal(playback.length, 1);
+    speech.resumeAnnouncements();
+    await settle();
+    assert.equal(playback[1].text, 'A queued status.');
+    playback[1].options.onEvent({ type: 'end' });
+  } finally {
+    speech.cancelQueue();
+    delete navigator.locks;
+    clearBrowser();
+  }
+});
+
+test('extension voice times out, reports failures without live announcements, and ignores late events', async (t) => {
+  fakeBrowser();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_, options, play) => play() } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const liveEl = fakeLive();
+  const playback = [];
+  let failures = 0;
+  let stops = 0;
+  let voices = [{ voiceName: 'Local UK', lang: 'en-GB', remote: false, eventTypes: ['end'] }];
+  globalThis.chrome.tts = {
+    getVoices: () => voices,
+    speak: (text, options) => playback.push({ text, options }),
+    stop: () => { stops += 1; },
+  };
+  const speech = new Speech();
+  speech.attach({ liveEl, onPlaybackError: () => { failures += 1; } });
+  try {
+    speech.setExtensionVoice(true);
+    const hung = speech.announce('Working.');
+    await settle();
+    assert.equal(playback[0].options.voiceName, 'Local UK');
+    t.mock.timers.tick(5_000);
+    assert.deepEqual(await hung, { delivered: false, interrupted: false, reason: 'extension-voice' });
+    assert.equal(stops, 1);
+    assert.equal(failures, 1);
+
+    const stopped = speech.announce('A second attempt.');
+    await settle();
+    speech.setExtensionVoice(false);
+    assert.equal((await stopped).interrupted, true);
+    assert.equal(stops, 2);
+    playback[0].options.onEvent({ type: 'end' });
+    playback[1].options.onEvent({ type: 'error' });
+    const normal = await speech.announce('Back to the screen reader.');
+    assert.equal(normal.delivered, true);
+    assert.equal(liveEl.textContent, 'Back to the screen reader.');
+    assert.equal(failures, 1);
+
+    speech.setExtensionVoice(true);
+    voices = [];
+    assert.equal((await speech.announce('No voice available.')).reason, 'extension-voice');
+    assert.equal(liveEl.textContent, '');
+    assert.equal(failures, 2);
+  } finally {
+    speech.cancelQueue();
+    t.mock.timers.reset();
+    delete navigator.locks;
+    clearBrowser();
+  }
+});
+
 test('fifteen seconds of silence ends the authorized command once', async (t) => {
   const control = fakeBrowser({ audio: 'running' });
   t.mock.timers.enable({ apis: ['setTimeout'] });

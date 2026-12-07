@@ -27,13 +27,13 @@ The sign-in and its short-lived access token are kept in the browser profile, re
 
 Press `Control+Shift+Y` or choose Listen for one command. The system screen reader says "Listening", then two high tones mean the microphone is ready; speak after the second tone. The panel waits up to 15 seconds for speech to start and about 2 seconds between phrases, then joins your finalized phrases into one instruction. A 60-second cap keeps a stuck recognizer from holding the microphone.
 
-AccessAssist uses one isolated microphone track with system echo cancellation and never falls back to a default input. If that isolation is unavailable, it says so and does not record. On macOS (branch `mac-voiceover`) the track uses Chrome's own echo cancellation instead, because the system voice processing there quiets VoiceOver and stalls Chrome's local recognizer. The panel also pins the current microphone, or the built-in one when the default is a nearby iPhone or iPad, and before the ready tones it waits until the microphone has been quiet for a moment (at most 8 seconds), so VoiceOver's own announcements stay out of the command. Turning off VoiceOver Utility > Verbosity > Hints shortens that wait. It reads the recognized words back, then announces that it is working before the task starts. Recognized speech is used automatically after the readback; there is no Send step. It does not reopen the microphone after an answer or a pause, and the open shortcut or other panel buttons never start listening; only Listen or the listen shortcut starts a new command.
+AccessAssist uses one isolated microphone track with system echo cancellation and never falls back to a default input. If that isolation is unavailable, it says so and does not record. On macOS (branch `mac-voiceover-v2`) the track uses Chrome's own echo cancellation instead, because the system voice processing there quiets VoiceOver and stalls Chrome's local recognizer. The panel also pins the current microphone, or the built-in one when the default is a nearby iPhone or iPad, and before the ready tones it waits until the microphone has been quiet for a moment (at most 8 seconds), so VoiceOver's own announcements stay out of the command. Turning off VoiceOver Utility > Verbosity > Hints shortens that wait. It reads the recognized words back, then announces that it is working before the task starts. Recognized speech is used automatically after the readback; there is no Send step. It does not reopen the microphone after an answer or a pause, and the open shortcut or other panel buttons never start listening; only Listen or the listen shortcut starts a new command.
 
-The first Listen or Prepare voice downloads Chrome's English speech pack and asks for microphone access. If you dismissed the prompt or Chrome blocked it, choose Prepare voice or Retry. If the side panel cannot show the prompt, it opens a setup tab once; finish Prepare voice there, then choose Return to assistant. Commands are voice-only; the panel has no command text box.
+The first Listen or Prepare voice downloads Chrome's English speech pack and asks for microphone access. If you dismissed the prompt or Chrome blocked it, choose Prepare voice or Retry. If the side panel cannot show the prompt, it opens a setup tab once; finish Prepare voice there, then choose Return to assistant.
 
 ### Speech output
 
-AccessAssist uses the system screen reader, not its own voice. One live region carries the conversation, including status reports, readbacks, questions, and answers, and VoiceOver, Narrator, NVDA, or JAWS speaks it. Setup and Settings also have visible status lines. There is no extension voice or output selector. A live region confirms delivery to the page, not that a screen reader finished speaking.
+By default, AccessAssist uses the system screen reader. One live region carries the conversation, including status reports, readbacks, questions, and answers, and VoiceOver, Narrator, NVDA, or JAWS speaks it. Setup and Settings also have visible status lines. A live region confirms delivery to the page. It cannot tell when a screen reader finishes speaking.
 
 The panel requests keyboard focus when it opens and loads hidden from screen readers (not from view), so a reader that reads a freshly loaded page aloud, such as VoiceOver with "speak web page" on, finds nothing. Once the panel knows why it opened, it exposes Listen and puts focus there, so a screen reader names that button instead of reading the whole panel. The rest appears to the reader on the first key press, click, or focus move, or about a second and a half later.
 
@@ -42,6 +42,13 @@ A cold listen shortcut is different: the panel stays hidden from screen readers 
 One live region, written one message at a time, is deliberate. The panel queues its messages and holds each one for an estimate of how long a reader needs, capped at six seconds, so the order you hear is the order the panel intended rather than one each screen reader resolves for itself. An urgent message drops waiting status messages and goes next, ahead of everything except earlier urgent messages. An open question stays queued until it is answered or closed. The panel waits only for the current estimated hold; it cannot tell when the reader actually finishes, so a long message, or a reader set to a slow rate, may still be speaking when the next message arrives. Each message is announced once and then cleared, so the region does not become a second, stale copy of the conversation to wander into; the transcript keeps the durable copy.
 
 The working tone plays while a request runs and stays quiet while a message is still being read.
+
+### Demo options
+
+Open **Settings → Demo options** to enable either option. Both start off, apply immediately, and stay enabled across Chrome restarts until you turn them off.
+
+- **Enable typed commands** adds a Command field alongside Listen. Press Enter or choose Send to submit. You can type a choice number, its label, or `cancel` when a question is open. Typing works without microphone access and uses the same consent checks as voice commands.
+- **Use extension voice** uses a local English voice available to Chrome for AccessAssist announcements. Typing or using a panel control interrupts the current announcement. If the voice fails, AccessAssist shows a warning. Turn the option off to return to screen-reader announcements and retry.
 
 ### Choice keys
 
@@ -57,7 +64,7 @@ Settings has a Screen reader choice. It affects only the keys AccessAssist reads
 
 ### Local speech versus the AI service
 
-Speech recognition runs on this device. The speech pack download needs a network connection, and recognition does not fall back to Google's online speech service. Your spoken commands and any page content you allow go to the configured AI service for page understanding.
+Speech recognition runs on this device. The speech pack download needs a network connection, and recognition does not fall back to Google's online speech service. Your spoken or typed commands and any page content you allow go to the configured AI service for page understanding.
 
 ## Reading and acting
 

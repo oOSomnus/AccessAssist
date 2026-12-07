@@ -307,12 +307,12 @@ test('a cold listen shortcut keeps the panel hidden from screen readers until li
 
     // While listening, a reader finds only the live region: nothing else is
     // exposed, nothing in the panel holds focus, and "Listening." is all it said.
-    expect(await panel.evaluate(() => window.__aaQuietAtLoad)).toBe(8);
+    expect(await panel.evaluate(() => window.__aaQuietAtLoad)).toBe(9);
     expect(await panel.evaluate(() => ({
       stage: document.body.dataset.quiet,
       hidden: document.querySelectorAll('[data-quiet-load][aria-hidden="true"]').length,
       active: document.activeElement?.id || document.activeElement?.tagName,
-    }))).toEqual({ stage: 'all', hidden: 8, active: 'BODY' });
+    }))).toEqual({ stage: 'all', hidden: 9, active: 'BODY' });
     expect(await announcementEntries(panel)).toEqual(['Listening.']);
 
     // The end of listening reveals the panel and puts focus on Listen.

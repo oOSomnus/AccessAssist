@@ -1,6 +1,6 @@
 # mac-voiceover-v2 分支说明
 
-这个分支是 **Mac + VoiceOver + Chrome 上能正常使用的版本**，基于最新的 main（`8710fd2`，PR #15 合并后），包含 main 的全部功能，再加上下面这些 Mac 需要的改动。
+这个分支是 **Mac + VoiceOver + Chrome 上能正常使用的版本**。它最初基于 main 的 `8710fd2`（PR #15），2026-12-07 又合并了 main 的 `e38f4a1`（PR #16，Demo options），所以包含 main 的全部功能，再加上下面这些 Mac 需要的改动。
 
 **它不合并回 main。** main 是 Windows 上做评估用的版本，保持不变；这个分支只保证我们在 Mac 本地能跑通。
 
@@ -13,15 +13,16 @@ git switch mac-voiceover-v2
 
 然后在 `chrome://extensions` 里点 AccessAssist 上的 ↻。API key 和 ChatGPT 登录在重新加载后会保留（PR #15）。
 
-**main 更新后，同步这个分支：**
+**main 更新后，同步这个分支**（用合并，不用变基，这样不需要强推）：
 
 ```bash
 git switch mac-voiceover-v2
-git rebase origin/main
-git push --force-with-lease origin mac-voiceover-v2
+git fetch origin
+git merge origin/main
+git push origin mac-voiceover-v2
 ```
 
-除非 main 改了 `extension/speech.js`，否则一般不会有冲突。
+main 改了 `extension/speech.js` 或 `extension/sidepanel.js` 时会有冲突。合并 PR #16 时这两个文件都有冲突，解决办法见下面的“Demo options 在 Mac 上”。
 
 ## 和 main 相比改了什么
 
@@ -48,16 +49,27 @@ git push --force-with-lease origin mac-voiceover-v2
 
 这三项在 Windows 上应该也有帮助。如果 Yihang 觉得合适，可以单独挑进 main。
 
+## Demo options 在 Mac 上（合并 PR #16 时处理）
+
+PR #16 在 Settings → Demo options 里加了两个开关：**Enable typed commands**（打字下命令）和 **Use extension voice**（用 Chrome 的本机语音播报，不走读屏软件）。两个开关默认关闭，打开后会一直保留。合并时两边的改动都保留了，另外做了两处调整：
+
+- **`releaseShown()` 也会停掉扩展语音。** 它现在调用 PR #16 的 `clearCurrentAnnouncement()`。读屏模式下的行为和原来完全一样；扩展语音模式下，问题一被回答，正在读的问题也会停下。
+- **扩展语音模式下，冷启动不再推迟 "Listening."** 那 1 秒是给 VoiceOver 的提示区域用的，扩展语音不写提示区域，所以不需要等。
+
+识别器的调试事件和 `onWrite` 一样，在设置页（`setup=1`）上不记录；设置页本来也不会开始收听。
+
 ## 旧版分支里没有带过来的
 
 旧的 `mac-voiceover` 基于 `cc383ee`，远端保持原样，不再更新。里面的新标签页跟随、标签页刷新竞态等修复，PR #10 已经用自己的方式实现了，所以这次没有带过来。旧分支在本地保留为 `backup/mac-voiceover-cc383ee`。
 
 ## 测试
 
-- 单元测试 206/206 通过（main 原有 201 个，加 5 个新测试）。
-- 端到端测试（在 Mac 上）：159 个通过，1 个跳过，1 个失败。
+合并 PR #16 后（2026-12-07，在 Mac 上）：
+
+- 单元测试 208/208 通过。
+- 端到端测试：166 个通过，1 个跳过，1 个失败。PR #16 新增的 7 个 Demo options 测试全部通过。
   - 跳过的是"没有系统级回声消除就拒绝录音"这一条，因为 Mac 已经不要求系统级回声消除；在其他平台上照常运行。
-  - 失败的是 `chatgpt.spec.js:87`（ChatGPT 登录）。它在干净的 main（`8710fd2`）上同样失败：同一文件连续跑 3 遍，失败 2 次。原因是测试查找登录标签页时，标签页的地址还没更新完。和本分支无关。
+  - 失败的是 `chatgpt.spec.js:87`（ChatGPT 登录）。它在干净的 main 上同样失败：在 `e38f4a1` 上单独连跑 3 遍，3 次都失败（在 `8710fd2` 上是 3 次失败 2 次）。原因是测试查找登录标签页时，标签页的地址还没更新完。和本分支无关。
 
 ## 推荐的 VoiceOver 设置
 
