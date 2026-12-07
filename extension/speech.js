@@ -394,7 +394,7 @@ export class Speech {
   }
 
   // Resolves at the live-region write or at the end of extension playback.
-  enqueue(text, { urgent = false, tag = null, beforeListening = false } = {}) {
+  enqueue(text, { urgent = false, tag = null, beforeListening = null } = {}) {
     const target = this.liveEl;
     if (!this.extensionVoice && (!target || target.isConnected === false)) return null;
     const value = String(text);
@@ -467,7 +467,7 @@ export class Speech {
     this.silenceWorking();
     this.showMessage(target, entry.value);
     this.shown = entry;
-    if (entry.beforeListening) this.waitingForInput = true;
+    if (entry.beforeListening?.()) this.waitingForInput = true;
     entry.settle(true);
     const hold = speechHoldMs(entry.value);
     this.quietUntil = Date.now() + hold;
@@ -491,8 +491,8 @@ export class Speech {
     this.playback = null;
     this.shown = null;
     // The mic can take a moment to open after this resolves. Hold back
-    // queued audio until the caller consumes or cancels the listen request.
-    if (spoken && entry.beforeListening) this.waitingForInput = true;
+    // queued audio only while the listen request still owns the prompt.
+    if (spoken && entry.beforeListening?.()) this.waitingForInput = true;
     if (!spoken) this.onPlaybackError?.();
     entry.settle(spoken ? true : 'extension-voice');
     this.pumpQueue();
@@ -556,7 +556,7 @@ export class Speech {
 
   // Stopping recording here keeps a readback from being captured as a new
   // command. Only extension playback reports when speech actually finishes.
-  async announce(text, { urgent = false, tag = null, beforeListening = false } = {}) {
+  async announce(text, { urgent = false, tag = null, beforeListening = null } = {}) {
     const value = String(text ?? '').trim();
     if (!value) return { delivered: true, interrupted: false, reason: null };
     this.stopListening();

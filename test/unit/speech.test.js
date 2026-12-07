@@ -1174,6 +1174,7 @@ test('a missing live target is not delivered and an empty announcement is a no-o
 
 test('extension voice serializes playback and holds queued audio until listening ends', async () => {
   fakeBrowser();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_, options, play) => play() } });
   const liveEl = fakeLive();
   const playback = [];
   globalThis.chrome.tts = {
@@ -1188,7 +1189,7 @@ test('extension voice serializes playback and holds queued audio until listening
   speech.attach({ liveEl });
   try {
     speech.setExtensionVoice(true);
-    const prompt = speech.announce('Listening.', { beforeListening: true });
+    const prompt = speech.announce('Listening.', { beforeListening: () => true });
     const observed = track(prompt);
     speech.writeStatus('A queued status.');
     await settle();
@@ -1206,12 +1207,14 @@ test('extension voice serializes playback and holds queued audio until listening
     playback[1].options.onEvent({ type: 'end' });
   } finally {
     speech.cancelQueue();
+    delete navigator.locks;
     clearBrowser();
   }
 });
 
 test('extension voice times out, reports failures without live announcements, and ignores late events', async (t) => {
   fakeBrowser();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_, options, play) => play() } });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const liveEl = fakeLive();
   const playback = [];
@@ -1255,6 +1258,7 @@ test('extension voice times out, reports failures without live announcements, an
   } finally {
     speech.cancelQueue();
     t.mock.timers.reset();
+    delete navigator.locks;
     clearBrowser();
   }
 });

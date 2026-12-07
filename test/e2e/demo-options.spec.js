@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import {
-  announcementEntries, emitFinal, launch, mockRequests, openFixture, openPanel, resetMock, sendIntent, voiceState,
+  announcementEntries, emitFinal, launch, mockRequests, openFixture, openPanel, resetMock, sendIntent,
+  setPermission, voiceState,
 } from './helpers.js';
 
 function stubExtensionVoice() {
@@ -24,6 +25,10 @@ function stubExtensionVoice() {
       stop: () => {
         voice.stops += 1;
         voice.finish('interrupted');
+      },
+      isSpeaking: async () => {
+        await voice.stopAck;
+        return Boolean(voice.pending);
       },
     },
   });
@@ -214,6 +219,101 @@ test('the Listen shortcut interrupts a playing introduction', async () => {
     await expect(panel.locator('#mode-line')).toHaveText('Listening. Speak now.');
     expect(await panel.evaluate(() => window.demoVoice.stops)).toBe(1);
     expect((await extensionAnnouncements(panel)).at(-1)).toBe('Listening.');
+  } finally {
+    await context.close();
+  }
+});
+
+test('extension voice gives each panel a playback deadline only while it owns speech', async () => {
+  const { context, extensionId } = await launch();
+  try {
+    await context.addInitScript(stubExtensionVoice);
+    const first = await context.newPage();
+    const second = await context.newPage();
+    await first.clock.install();
+    for (const page of [first, second]) {
+      await page.goto(`chrome-extension://${extensionId}/sidepanel.html?setup=1`);
+      await page.evaluate(async () => {
+        const { Speech } = await import(chrome.runtime.getURL('speech.js'));
+        const speech = new Speech();
+        speech.setExtensionVoice(true);
+        window.demoSpeech = speech;
+        window.demoOutcome = null;
+      });
+    }
+
+    const longMessage = `First ${'announcement '.repeat(10).trim()}`;
+    await first.evaluate((text) => {
+      window.demoVoice.hold = 'First';
+      window.demoVoice.stopAck = new Promise((resolve) => { window.demoVoice.acknowledgeStop = resolve; });
+      void window.demoSpeech.announce(text).then((outcome) => { window.demoOutcome = outcome; });
+    }, longMessage);
+    await expect.poll(() => extensionAnnouncements(first)).toEqual([longMessage]);
+    await second.evaluate(() => { void window.demoSpeech.announce('Cancelled while waiting'); });
+    await second.clock.fastForward(8_000);
+    expect(await second.evaluate(() => window.demoVoice.stops)).toBe(0);
+    expect(await extensionAnnouncements(second)).toEqual([]);
+    await second.evaluate(() => {
+      window.demoSpeech.cancelQueue();
+      void window.demoSpeech.announce('Second announcement');
+    });
+
+    await first.evaluate(() => window.demoVoice.pending({ type: 'start' }));
+    await first.clock.fastForward(8_000);
+    expect(await first.evaluate(() => window.demoVoice.stops)).toBe(0);
+    expect(await extensionAnnouncements(second)).toEqual([]);
+    await first.clock.fastForward(8_000);
+    await expect.poll(() => first.evaluate(() => window.demoVoice.stops)).toBe(1);
+    expect(await extensionAnnouncements(second)).toEqual([]);
+    await first.evaluate(() => window.demoVoice.acknowledgeStop());
+    await expect.poll(() => first.evaluate(() => window.demoOutcome?.reason)).toBe('extension-voice');
+    await expect.poll(() => extensionAnnouncements(second)).toEqual(['Second announcement']);
+    expect(await second.evaluate(() => window.demoVoice.stops)).toBe(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test('the setup tab speaks microphone retry instructions once per denied attempt', async () => {
+  const { context, extensionId, worker } = await launch({ voice: { permission: 'denied', gum: 'deny' } });
+  try {
+    await context.addInitScript(stubExtensionVoice);
+    await worker.evaluate(() => chrome.storage.local.set({ extensionVoice: true }));
+    const setup = await context.newPage();
+    await setup.goto(`chrome-extension://${extensionId}/sidepanel.html?setup=1`);
+    const recovery = 'Microphone access is denied. Allow it in Chrome site settings and system settings, then choose Retry.';
+    const status = setup.locator('#voice-status');
+    await expect(status).toHaveText(recovery);
+    await expect.poll(() => extensionAnnouncements(setup), { timeout: 2_000 }).toEqual([recovery]);
+    await setup.getByRole('button', { name: '1 Retry' }).click();
+    await expect.poll(async () => (await voiceState(setup)).gumCalls).toBe(1);
+    await expect.poll(async () => (await extensionAnnouncements(setup)).filter((text) => text === recovery),
+      { timeout: 2_000 }).toEqual([recovery, recovery]);
+    expect(await status.getAttribute('role')).toBeNull();
+    expect(await announcementEntries(setup)).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('cancelling a listen request during its prompt releases later announcements', async () => {
+  const { context, extensionId } = await launch({ voice: { permission: 'granted' } });
+  try {
+    await context.addInitScript(stubExtensionVoice);
+    await openFixture(context, '/article');
+    const panel = await openPanel(context, extensionId);
+    await showDemoOptions(panel);
+    await panel.getByRole('checkbox', { name: 'Use extension voice' }).check();
+    await expect.poll(() => extensionAnnouncements(panel)).toContain('Extension voice enabled.');
+    await panel.locator('#settings-toggle').click();
+    await panel.evaluate(() => { window.demoVoice.hold = 'Listening.'; });
+    await panel.locator('#listen').click();
+    await expect.poll(() => extensionAnnouncements(panel)).toContain('Listening.');
+    await setPermission(panel, 'denied');
+    await panel.evaluate(() => window.demoVoice.finish());
+    await expect.poll(async () => (await extensionAnnouncements(panel)).join(' '), { timeout: 2_000 })
+      .toContain('Microphone permission was revoked.');
+    expect(await voiceState(panel)).toMatchObject({ gumCalls: 0, starts: 0 });
   } finally {
     await context.close();
   }

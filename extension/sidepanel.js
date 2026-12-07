@@ -291,7 +291,13 @@ function updateModeLine() {
 }
 
 function setVoiceStatus(text) {
-  $('voice-status').textContent = text;
+  const status = $('voice-status');
+  if (status.textContent === text) return;
+  status.textContent = text;
+  if (speech.extensionVoice) {
+    speech.dropPending('voice-setup');
+    speech.writeStatus(text, false, 'voice-setup');
+  }
 }
 
 function addTranscript(who, text) {
@@ -393,7 +399,7 @@ function syncWorking() {
   );
 }
 
-async function say(text, { urgent = false, tag = null, beforeListening = false } = {}) {
+async function say(text, { urgent = false, tag = null, beforeListening = null } = {}) {
   const token = ++sayToken;
   state.sayPending = true;
   syncWorking();
@@ -433,7 +439,7 @@ async function listenOnce(requestId, seq) {
       // Keep the activation-gated resume request ahead of every await; the
       // spoken prompt must still finish before the microphone opens.
       const audioReady = speech.resumeAudio();
-      const prompt = await say('Listening.', { beforeListening: true });
+      const prompt = await say('Listening.', { beforeListening: owned });
       if (!owned()) return;
       if (!usableNow() || prompt.interrupted) {
         consumeListen();
@@ -615,7 +621,7 @@ function voiceStartError(error) {
   }
 }
 
-function updateVoiceSetup({ local, mic, ready, preparing = Boolean(state.preparing) }) {
+function updateVoiceSetup({ local, mic, ready, preparing = Boolean(state.preparing), message }) {
   const view = voiceSetupView({
     surface: SETUP_PAGE ? 'setup' : 'panel',
     local,
@@ -630,7 +636,7 @@ function updateVoiceSetup({ local, mic, ready, preparing = Boolean(state.prepari
   $('return-assistant').hidden = view.returnHidden;
   $('start-using').hidden = view.startHidden;
   $('start-using').textContent = view.startLabel;
-  setVoiceStatus(view.status);
+  setVoiceStatus(message ?? view.status);
 }
 
 function focusVoiceSetup() {
@@ -759,8 +765,7 @@ async function stopPreparation({ generation, message, local, mic }) {
   if (generation !== state.voiceGeneration) return false;
   state.voiceReady = false;
   state.voiceRetry = true;
-  updateVoiceSetup({ local, mic, ready: false, preparing: false });
-  setVoiceStatus(message);
+  updateVoiceSetup({ local, mic, ready: false, preparing: false, message });
   focusVoiceSetup();
   return false;
 }
@@ -908,7 +913,6 @@ async function finishPreparation({ generation, install, local, microphone, waitT
   state.micState = 'granted';
   updateVoiceSetup({ local: 'available', mic: 'granted', ready: true, preparing: false });
   if (setup) {
-    setVoiceStatus('Microphone access is granted. Speech is ready on this device.');
     $('return-assistant').hidden = false;
     $('return-assistant').focus();
     return true;
@@ -4218,7 +4222,7 @@ async function returnToAssistant() {
     $('return-assistant').disabled = false;
     const message = failure?.message ?? String(failure);
     setVoiceStatus(message);
-    await say(message, { urgent: true });
+    if (!speech.extensionVoice) await say(message, { urgent: true });
     return;
   }
   if (state.setupTabId != null) await chrome.tabs.remove(state.setupTabId).catch(() => {});
