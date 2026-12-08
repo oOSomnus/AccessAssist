@@ -46,8 +46,10 @@ main 改了 `extension/speech.js` 或 `extension/sidepanel.js` 时会有冲突�
 6. **按数字键后不再有空白。** 问题被回答后，原来仍要占满它在播报区里的时间（最多 6 秒），"Selected option N" 只能排在后面。可按下 Control 的那一刻读屏软件已经停了，所以用户听到的是一段空白。现在问题一回答，就立即结束它占的时间（`speech.js` 的 `releaseShown()`，在 `sidepanel.js` 的 `finishChoice()` 里调用）。
 7. **收听中途麦克风断开时，提示语改了。** 原来说 "No microphone is available. Connect one."，可麦克风明明在（在 Mac 上多半是 iPhone 麦克风断了）。现在改为 "The microphone stopped while listening."，语音保持就绪，可以直接再按一次。
 8. **调试日志补充识别器事件**：麦克风打开时的设置（包括设备和回声消除方式）、识别器启动、检测到说话、中间和最终结果、错误、重启、结束原因、等安静的时间、收听被取消。之前日志看不出指令是在哪一步丢的。
+9. **有问题时，问题里有的编号总是用来选选项。** 问题打开时，下面那排按钮显示 "3 Repeat choices / 4 Cancel / 5 Undo"。原来只要焦点在这排按钮上（比如用 Tab 移过去），Control+Shift+4 就会点到 Cancel，把有第 4 项的问题取消掉。现在问题里有这个编号，就选这个选项；问题里没有的编号（比如两个选项时的 3、4、5）仍然按到对应的按钮。取消仍可以按 Escape 或说 "cancel"。
+   - 代码：`sidepanel.js` 的 `handleNumberShortcut()`。原来只在问题刚出现、还没按过别的键时才这样处理。
 
-这三项在 Windows 上应该也有帮助。如果 Yihang 觉得合适，可以单独挑进 main。
+这四项在 Windows 上应该也有帮助。如果 Yihang 觉得合适，可以单独挑进 main。
 
 ## Demo options 在 Mac 上（合并 PR #16 时处理）
 
@@ -64,6 +66,8 @@ PR #16 在 Settings → Demo options 里加了两个开关：**Enable typed comm
 
 ## 测试
 
+加上第 9 项后（2026-12-08，在 Mac 上）：单元测试 208/208 通过；端到端测试 168 个通过，1 个跳过，没有失败。新增的测试是 `flows.spec.js` 里的 "an open question keeps its numbers even when focus is on Cancel"，去掉第 9 项的修复后它会失败（问题被取消）。`chatgpt.spec.js:87` 这次也通过了，说明它是偶发失败。
+
 合并 PR #16 后（2026-12-07，在 Mac 上）：
 
 - 单元测试 208/208 通过。
@@ -78,6 +82,7 @@ PR #16 在 Settings → Demo options 里加了两个开关：**Enable typed comm
 - **Web → Automatically speak the webpage**：main 的 PR #10 已经在冷启动收听时把面板对读屏软件隐藏了，这一项可能不再需要关。如果按快捷键后 VoiceOver 还是把面板读一遍，再关掉它。
 
 另外：
+- **在测试用的 Mac 上，ChatGPT 桌面 App 占用了 Control+Shift+4**（按下去会出现截图的十字准星），所以选不了第 4 项。演示前先退出 ChatGPT App，或者在它的设置里改掉截图快捷键。可以在任意网页上按 Control+Shift+1 到 9 试试有没有反应。
 - 用 OpenCode Go 的话，组织的隐私地区要选 **Global**，否则 `deepseek-v4.1-flash` 每次都会返回 400。
 - 录屏或做评估时，最好用只装了 AccessAssist 的 Chrome 用户配置，避免其他扩展的悬浮按钮被 AI 当成页面内容。
 

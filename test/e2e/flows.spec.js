@@ -496,6 +496,30 @@ test('a number the focused group lacks reaches the visible control that shows it
   }
 });
 
+test('an open question keeps its numbers even when focus is on Cancel', async () => {
+  const { context, extensionId } = await launch();
+  try {
+    await resetMock();
+    await openFixture(context, '/article');
+    const panel = await openPanel(context, extensionId);
+    await sendText(panel, 'many choices');
+    await expect(panel.locator('#ask-question')).toHaveText('Which picture?');
+    await expect(panel.locator('#cancel')).toBeVisible();
+
+    // Tab onto 4 Cancel, which shows the same number as choice 4. Any key
+    // press ends the grace after the question appears; the question still wins.
+    await panel.locator('#repeat').focus();
+    await panel.keyboard.press('Tab');
+    await expect(panel.locator('#cancel')).toBeFocused();
+    await panel.keyboard.press('Control+Shift+4');
+    await expect(panel.locator('#ask')).toBeHidden();
+    await expect.poll(async () => await announcements(panel)).toContain('Selected option 4: Fourth.');
+    await expect.poll(async () => await announcements(panel)).toContain('You chose: User choice: Fourth.');
+  } finally {
+    await context.close();
+  }
+});
+
 test('a stale choice button does not answer the new question', async () => {
   const { context, extensionId } = await launch();
   try {

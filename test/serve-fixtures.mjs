@@ -1168,6 +1168,16 @@ function intermediateScenario(context) {
   };
 }
 
+// More choices than the composer row has numbers, so 3 to 5 are on both.
+function manyChoicesScenario(context) {
+  const ask = lastCall(context, 'ask_user');
+  if (ask) return { text: `You chose: ${context.results.get(ask.id)?.content ?? 'nothing'}` };
+  return toolReply(context, 'ask_user', {
+    question: 'Which picture?',
+    options: ['First', 'Second', 'Third', 'Fourth', 'Fifth'].map((label) => ({ label, value: label.toLowerCase() })),
+  });
+}
+
 function observeTwiceScenario(context) {
   const observes = context.calls.filter((call) => call.name === 'observe_page').length;
   const observation = observationOf(context);
@@ -2004,6 +2014,7 @@ function decide(context) {
   }
   if (/refusal check/iu.test(current)) return refusalScenario(context);
   if (/intermediate message/iu.test(current)) return intermediateScenario(context);
+  if (/many choices/iu.test(current)) return manyChoicesScenario(context);
   if (/observe twice/iu.test(current)) return observeTwiceScenario(context);
   const late = /late name change at (\d+)/iu.exec(current);
   if (late) return lateNameScenario(context, Number(late[1]));

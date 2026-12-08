@@ -1182,9 +1182,6 @@ function numberAction(scope, key) {
 const PURE_MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'OS']);
 
 function handleNumberShortcut(event) {
-  // Captured before clearing: the first valid number after a readback may
-  // still be aimed at the old composer group while the answer is the choice.
-  const deferred = state.deferChoiceFocus;
   if (!PURE_MODIFIER_KEYS.has(event.key)) state.deferChoiceFocus = false;
   if (event.defaultPrevented || event.repeat || event.isComposing) return;
   // Only the explicit master combination is ours. Bare digits keep every
@@ -1208,7 +1205,12 @@ function handleNumberShortcut(event) {
   let scope = editable && choiceNumberAvailable(key)
     ? 'choice'
     : numberScopeFor(target) ?? defaultNumberScope(key);
-  if (deferred && scope === 'composer' && choiceNumberAvailable(key) && !numberTarget('voice', key)) {
+  // While a question is open, its numbers answer it even from the composer
+  // row. The question tells the user to press Control plus Shift plus a number
+  // to choose, and the row's 3 Repeat, 4 Cancel, and 5 Undo would otherwise
+  // take those numbers: 4 would cancel a question that has a choice 4.
+  // Repeat, Cancel, and Undo stay on their buttons, Escape, and voice.
+  if (scope === 'composer' && choiceNumberAvailable(key) && !numberTarget('voice', key)) {
     scope = 'choice';
   }
   // Wherever focus is in the panel, a number the focused group lacks still
